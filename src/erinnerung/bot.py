@@ -56,6 +56,9 @@ NEW_HELP = (
 )
 
 
+PAUSED = "⚠️ Die Konfiguration ist fehlerhaft, ich erinnere gerade an nichts. Details: /reload"
+
+
 def _escape(text: str) -> str:
     return html.escape(text, quote=False)
 
@@ -425,6 +428,9 @@ class BotHandlers:
         if not self._allowed(update):
             return
         config = self.engine.config
+        if self.engine.paused:
+            await reply(update.effective_message, PAUSED)
+            return
         if not config.reminders:
             await reply(update.effective_message, "Es ist keine Erinnerung konfiguriert.")
             return
@@ -464,6 +470,8 @@ class BotHandlers:
             "Letzter Durchlauf: "
             + (fmt.clock(engine.local(heartbeat)) if heartbeat else "noch keiner"),
         ]
+        if engine.paused:
+            lines.append(PAUSED)
         await reply(update.effective_message, "\n".join(lines), parse_mode=ParseMode.HTML)
 
     async def reload(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

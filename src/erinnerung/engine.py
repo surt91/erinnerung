@@ -86,12 +86,20 @@ class Engine:
         self.notifier = notifier
         self.archiver = archiver
         self.clock = clock
+        # Beim Start war die YAML nicht lesbar: ohne Definitionen weder erinnern noch
+        # offene Instanzen für gelöscht halten.
+        self.paused = False
 
     # -- Takt --------------------------------------------------------------
 
     async def tick(self) -> TickResult:
         now = self.clock()
         result = TickResult()
+
+        if self.paused:
+            # LAST_TICK bleibt stehen, damit danach alles Verpasste nachgeholt wird.
+            self.store.set_time(HEARTBEAT, now)
+            return result
 
         last_tick = self.store.get_time(LAST_TICK)
         if last_tick is None:

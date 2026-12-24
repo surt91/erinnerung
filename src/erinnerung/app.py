@@ -15,7 +15,7 @@ from watchfiles import awatch
 
 from .archive import YamlArchiver
 from .bot import BotHandlers, TelegramNotifier
-from .config import ConfigError, LoadedConfig, load_config
+from .config import ConfigError, LoadedConfig, load_config, load_settings
 from .engine import Engine, TickResult
 from .store import Store
 
@@ -35,7 +35,8 @@ class Service:
     def __init__(self, *, config_dir: Path, db_path: Path, token: str, chat_id: int) -> None:
         self.config_dir = Path(config_dir)
         self.chat_id = chat_id
-        self.config: LoadedConfig = load_config(self.config_dir)
+        self._last_config_error: str | None = None
+        self.config = self._initial_config()
         self.store = Store(db_path)
 
         self.application: Application = (
@@ -47,11 +48,11 @@ class Service:
         )
         self.notifier = TelegramNotifier(self.application, chat_id, self)
         self.engine = Engine(self.store, self.config, self.notifier, archiver=YamlArchiver(self))
+        self.engine.paused = self._last_config_error is not None
         BotHandlers(self, chat_id).register(self.application)
         self.application.add_error_handler(self._on_error)
 
         self._tasks: list[asyncio.Task] = []
-        self._last_config_error: str | None = None
         self._last_error_notice: str | None = None
         self._skip_reload_notice = False
 
@@ -66,6 +67,37 @@ class Service:
 
     # -- Konfiguration -----------------------------------------------------
 
+    def _initial_config(self) -> LoadedConfig:
+        """Wie :meth:`reload`, nur gibt es noch keine bisherige Konfiguration.
+
+        Beenden wäre die schlechtere Wahl: Docker startete den Container endlos neu,
+        und im Chat käme davon nichts an. Also ohne Erinnerungen warten, bis die
+        Datei korrigiert ist (siehe ``Engine.paused``).
+        """
+        if not self.config_dir.is_dir():
+            raise ConfigError(f"Konfigurationsordner '{self.config_dir}' existiert nicht")
+        try:
+            return load_config(self.config_dir)
+        except ConfigError as exc:
+            log.error("Konfiguration fehlerhaft, warte auf Korrektur:\n%s", exc)
+            self._last_config_error = str(exc)
+        try:
+            return LoadedConfig(settings=load_settings(self.config_dir))
+        except ConfigError:
+            return LoadedConfig()
+
+    def _config_error_message(self, error: str) -> str:
+        state = (
+            "Bis das korrigiert ist, erinnere ich an <b>nichts</b>. Danach geht es von selbst "
+            "weiter, Offenes bleibt offen."
+            if self.engine.paused
+            else "Es gilt weiter die bisherige."
+        )
+        return (
+            "⚠️ <b>Konfiguration nicht übernommen</b>\n"
+            f"<pre>{html.escape(error, quote=False)}</pre>\n{state}"
+        )
+
     def expect_own_write(self) -> None:
         """Der nächste Reload kommt von uns selbst und braucht keine Meldung im Chat."""
         self._skip_reload_notice = True
@@ -75,14 +107,11 @@ class Service:
             config = load_config(self.config_dir)
         except ConfigError as exc:
             self._last_config_error = str(exc)
-            return (
-                "⚠️ <b>Konfiguration nicht übernommen</b>\n"
-                f"<pre>{html.escape(str(exc), quote=False)}</pre>\n"
-                "Es gilt weiter die bisherige."
-            )
+            return self._config_error_message(str(exc))
 
         self.config = config
         self.engine.config = config
+        self.engine.paused = False
         self._last_config_error = None
         return f"♻️ Konfiguration neu geladen — {len(config.reminders)} Erinnerungen."
 
@@ -134,6 +163,8 @@ class Service:
     # -- Takt --------------------------------------------------------------
 
     async def _tick_loop(self) -> None:
+        if self._last_config_error is not None:
+            await self.notifier.notify(self._config_error_message(self._last_config_error))
         while True:
             interval = self.config.settings.tick_interval.total_seconds()
             try:
