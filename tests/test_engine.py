@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from datetime import timedelta
 
+import pytest
+
 from erinnerung.config import QuietHours, Reminder
+from erinnerung.engine import resolve_snooze
 from erinnerung.schedule import Schedule
 from erinnerung.store import ACKED, EXPIRED, OPEN, REMOVED, SUPERSEDED
 
@@ -401,3 +404,16 @@ async def test_kurz_fehlender_eintrag_bleibt_offen(build_engine, notifier, store
     clock.advance(hours=1)
     await engine.tick()
     assert len(notifier.sent) == 2, "und es wird weiter nachgehakt"
+
+
+@pytest.mark.parametrize(
+    "now, expected",
+    [
+        (local(2026, 8, 6, 23, 30), local(2026, 8, 7, 8)),
+        (local(2026, 8, 7, 0, 30), local(2026, 8, 7, 8)),  # derselbe Morgen
+        (local(2026, 8, 7, 7, 0), local(2026, 8, 8, 8)),
+        (local(2026, 8, 7, 18, 0), local(2026, 8, 8, 8)),
+    ],
+)
+def test_morgen_frueh(now, expected):
+    assert resolve_snooze("tomorrow", now, make_config()) == expected

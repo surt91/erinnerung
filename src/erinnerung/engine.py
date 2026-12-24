@@ -25,6 +25,9 @@ log = logging.getLogger(__name__)
 # Wer ihn von einer Datei in eine andere verschiebt, speichert zweimal.
 MISSING_GRACE = timedelta(minutes=10)
 
+# Bis dahin zählt die Nacht beim Schlummern noch zum Vortag.
+NIGHT_ENDS = time(4, 0)
+
 LAST_TICK = "last_tick_at"
 HEARTBEAT = "heartbeat_at"
 
@@ -66,8 +69,11 @@ def resolve_snooze(spec: str, now: datetime, config: LoadedConfig) -> datetime:
         quiet = config.settings.quiet_hours
         wake = quiet.end if quiet else time(8, 0)
         local = now.astimezone(tz)
-        tomorrow = (local + timedelta(days=1)).date()
-        return datetime.combine(tomorrow, wake).replace(tzinfo=tz).astimezone(UTC)
+        # Kurz nach Mitternacht ist mit 'morgen früh' der Morgen gemeint, der gleich
+        # kommt, nicht der in gut 30 Stunden.
+        still_up = local.time() < NIGHT_ENDS and local.time() < wake
+        day = local.date() if still_up else local.date() + timedelta(days=1)
+        return datetime.combine(day, wake).replace(tzinfo=tz).astimezone(UTC)
     return now + parse_duration(spec)
 
 
