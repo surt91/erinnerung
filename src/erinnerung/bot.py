@@ -29,7 +29,7 @@ from yaml import YAMLError
 
 from . import compose
 from . import format as fmt
-from .config import INBOX_FILE, Reminder
+from .config import INBOX_FILE, ConfigError, Reminder, load_config
 from .duration import format_duration
 from .engine import HEARTBEAT, Engine, snooze_label
 from .schedule import next_occurrence
@@ -294,13 +294,25 @@ class BotHandlers:
 
         engine = self.engine
         now = engine.local(engine.clock())
+        service = self._engine_holder
         try:
-            draft = compose.parse(request, now=now, taken=engine.config.reminders)
+            # Vom Datenträger, nicht aus dem Speicher: ist irgendeine Datei kaputt, käme der
+            # neue Eintrag nicht an, und ein zweiter Versuch ergäbe eine doppelte id.
+            taken = load_config(service.config_dir).reminders
+        except ConfigError as exc:
+            await reply(
+                message,
+                "⚠️ <b>Nicht angelegt</b>, die Konfiguration ist gerade fehlerhaft:\n"
+                f"<pre>{_escape(str(exc))}</pre>\nKorrigiere das zuerst, dann nochmal /neu.",
+                parse_mode=ParseMode.HTML,
+            )
+            return
+        try:
+            draft = compose.parse(request, now=now, taken=taken)
         except compose.ComposeError as exc:
             await reply(message, f"⚠️ {_escape(str(exc))}\n\n{NEW_HELP}", parse_mode=ParseMode.HTML)
             return
 
-        service = self._engine_holder
         try:
             compose.write(draft, service.config_dir, now=now)
         except (OSError, YAMLError, RuamelYAMLError) as exc:

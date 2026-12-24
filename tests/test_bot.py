@@ -394,6 +394,21 @@ async def test_neu_bei_kaputter_inbox_sagt_bescheid(neu):
     update, message = command("/neu täglich 19:00 Pflanzen gießen")
     await neu.handlers.new(update, None)
 
-    assert "ging schief" in message.replies[-1]
+    assert "Nicht angelegt" in message.replies[-1]
     assert neu.service.own_writes == 0, "die nächste Reload-Meldung gehört dem Nutzer"
     assert (neu.config_dir / INBOX_FILE).read_text(encoding="utf-8") == kaputt
+
+
+async def test_neu_schreibt_nichts_solange_eine_andere_datei_kaputt_ist(neu):
+    andere = neu.config_dir / "andere.yaml"
+    andere.write_text("reminders: [{id: x}]", encoding="utf-8")
+    update, message = command("/neu täglich 19:00 Pflanzen gießen")
+
+    for _ in range(2):
+        await neu.handlers.new(update, None)
+        assert "andere.yaml" in message.replies[-1]
+    assert not (neu.config_dir / INBOX_FILE).exists()
+
+    andere.unlink()
+    await neu.handlers.new(update, None)
+    assert set(neu.service.config.reminders) == {"pflanzen-giessen"}
