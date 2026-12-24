@@ -218,3 +218,13 @@ def test_kein_schreiben_ohne_gueltigen_entwurf(tmp_path):
     with pytest.raises(ComposeError):
         parse("Ohne Zeitangabe", now=NOW)
     assert not (tmp_path / INBOX_FILE).exists()
+
+
+@pytest.mark.parametrize("title", ["on", "Off", "no", "12:30", "012", "+12", "2026-13-45", "- x"])
+def test_titel_bleibt_text(tmp_path, title):
+    """Was YAML 1.1 für Wahrheitswert oder Zahl hält, darf die Konfiguration nicht sprengen."""
+    draft = parse(f"morgen 9:00 | {title}\n{title}", now=NOW)
+    write(draft, tmp_path, now=NOW)
+
+    (reminder,) = load_config(tmp_path).reminders.values()
+    assert (reminder.title, reminder.text) == (title, title)

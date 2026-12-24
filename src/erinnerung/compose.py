@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
+import yaml
 from pydantic import ValidationError
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString as Quoted
 
@@ -382,6 +383,19 @@ def make_id(title: str, taken: Container[str] = ()) -> str:
     return candidate
 
 
+def _text(value: str) -> str:
+    """Quotieren, was PyYAML ohne Anführungszeichen nicht als Text läse.
+
+    Geschrieben wird mit ruamel (YAML 1.2), gelesen mit PyYAML (YAML 1.1) — und dort
+    sind ``on``, ``no`` oder ``12:30`` Wahrheitswerte bzw. Zahlen.
+    """
+    try:
+        plain = yaml.safe_load(value)
+    except (yaml.YAMLError, ValueError):
+        return value  # Sonderzeichen: da quotiert ruamel von sich aus
+    return value if isinstance(plain, str) else Quoted(value)
+
+
 def parse(text: str, *, now: datetime, taken: Container[str] = ()) -> Draft:
     """Eine ``/neu``-Zeile in eine validierte Erinnerung übersetzen.
 
@@ -412,9 +426,9 @@ def parse(text: str, *, now: datetime, taken: Container[str] = ()) -> Draft:
             "Es fehlt der Titel — nach der Zeitangabe kommt, woran ich erinnern soll."
         )
 
-    entry: dict = {"id": make_id(title, taken), "title": title}
+    entry: dict = {"id": _text(make_id(title, taken)), "title": _text(title)}
     if note:
-        entry["text"] = note
+        entry["text"] = _text(note)
     entry["schedule"] = fields
 
     try:
