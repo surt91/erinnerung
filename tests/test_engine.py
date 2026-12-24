@@ -254,3 +254,23 @@ async def test_superseded_bleibt_ohne_nachricht(build_engine, notifier, store):
 
     assert store.get(first.id).status == SUPERSEDED
     assert await engine.ack(first.id) is None, "Überholtes lässt sich nicht mehr bestätigen"
+
+
+async def test_kurzes_schlummern_wartet_nicht_auf_das_intervall(build_engine, notifier):
+    engine, clock = build_engine(make_config(weekly(nag={"interval": "3h"})), FRIDAY_1759)
+    await engine.tick()
+    clock.advance(minutes=2)
+    result = await engine.tick()
+    engine.snooze(result.created[0].id, "15m")
+
+    clock.advance(minutes=14)
+    await engine.tick()
+    assert len(notifier.sent) == 1
+
+    clock.advance(minutes=2)
+    await engine.tick()
+    assert len(notifier.sent) == 2, "nach 15 min, nicht erst nach drei Stunden"
+
+    clock.advance(minutes=30)
+    await engine.tick()
+    assert len(notifier.sent) == 2, "danach gilt wieder das normale Intervall"

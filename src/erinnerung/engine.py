@@ -174,7 +174,13 @@ class Engine:
                 continue
 
             interval = reminder.nag_interval(settings)
-            if occurrence.last_nag_at and now - occurrence.last_nag_at < interval:
+            last_nag = occurrence.last_nag_at
+            # Eine abgelaufene Schlummerzeit geht vor: 'in 15 min' heißt auch dann
+            # in 15 min, wenn sonst nur stündlich nachgehakt wird.
+            woke_up = bool(
+                last_nag and occurrence.snoozed_until and occurrence.snoozed_until > last_nag
+            )
+            if last_nag and not woke_up and now - last_nag < interval:
                 continue
 
             message_id = await self.notifier.send(occurrence, reminder)
