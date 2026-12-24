@@ -1,7 +1,8 @@
 """Healthcheck für Docker: schlägt der Taktgeber noch?
 
 Der Tick-Loop schreibt bei jedem Durchlauf einen Zeitstempel in die Datenbank.
-Ist der zu alt, steht etwas — dann soll Docker den Container neu starten.
+Ist der zu alt, steht etwas — dann gilt der Container als ``unhealthy``. Neu
+startet Docker ihn deswegen nicht von selbst, das täte erst z.B. autoheal.
 """
 
 from __future__ import annotations

@@ -84,15 +84,17 @@ Secrets (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`) kommen aus `.env`, nicht aus 
 CREATE TABLE occurrences (
   id            INTEGER PRIMARY KEY,
   reminder_id   TEXT    NOT NULL,        -- aus der YAML
-  due_at        TEXT    NOT NULL,        -- ISO 8601, UTC
-  status        TEXT    NOT NULL,        -- open|acked|skipped|superseded|expired
+  event_at      TEXT    NOT NULL,        -- der Termin selbst, ISO 8601, UTC
+  due_at        TEXT    NOT NULL,        -- wann erinnert wird: event_at minus lead
+  status        TEXT    NOT NULL,        -- open|acked|skipped|superseded|expired|removed
+  title         TEXT    NOT NULL,
   created_at    TEXT    NOT NULL,
   resolved_at   TEXT,
   last_nag_at   TEXT,
   nag_count     INTEGER NOT NULL DEFAULT 0,
   snoozed_until TEXT,
-  message_id    INTEGER,                 -- für Edit statt Neu-Senden
-  UNIQUE(reminder_id, due_at)            -- macht den Tick idempotent
+  message_id    INTEGER,                 -- zum Löschen beim Nachhaken
+  UNIQUE(reminder_id, event_at)          -- macht den Tick idempotent
 );
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);  -- u.a. last_tick_at
 ```
@@ -109,15 +111,15 @@ denselben Zeitraum verarbeiten, ohne doppelt zu erinnern.
    Occurrence derselben Erinnerung auf `superseded` setzen.
 3. **Senden/Nerven:** Alle `open`-Occurrences, deren `snoozed_until` abgelaufen ist und
    deren letzter Nag länger als `nag.interval` her ist, zustellen — außerhalb der
-   Ruhezeiten. Bereits gesendete Nachricht wird editiert (Zähler „seit 3 h offen"),
-   damit der Chat nicht zumüllt.
+   Ruhezeiten. Die bereits gesendete Nachricht wird gelöscht und neu geschickt (Zähler
+   „seit 3 h offen"): nur so klingelt das Handy, und der Chat müllt nicht zu.
 4. **Archivieren:** Erledigte Einmal-Termine nach `config/archive/<jahr>.yaml` verschieben.
 
 ## Phasen
 
 **Phase 1 — Gerüst**
 `pyproject.toml` (uv), Paketlayout `erinnerung/`, Multi-Stage-`Dockerfile`,
-`docker-compose.yml` (Bind-Mount `./config`, Volume für `state.db`, `TZ`, `.env`),
+`docker-compose.yml` (Bind-Mounts `./config` und `./data` für `state.db`, `TZ`, `.env`),
 Beispielkonfiguration, `.env.example`.
 
 **Phase 2 — Config-Layer**
