@@ -152,7 +152,12 @@ class Engine:
         quiet_now = bool(settings.quiet_hours and settings.quiet_hours.contains(local_now))
         result.quiet = quiet_now
 
-        for occurrence in self.store.open_occurrences():
+        for listed in self.store.open_occurrences():
+            # Frisch lesen: während vorherige Zustellungen auf Telegram warten,
+            # kann diese hier schon bestätigt oder geschlummert worden sein.
+            occurrence = self.store.get(listed.id)
+            if occurrence is None or occurrence.status != OPEN:
+                continue
             reminder = self.config.reminders.get(occurrence.reminder_id)
 
             if reminder is None:
@@ -184,6 +189,8 @@ class Engine:
                 continue
 
             message_id = await self.notifier.send(occurrence, reminder)
+            if message_id is None:
+                continue  # nicht angekommen, zählt nicht — nächster Durchlauf, neuer Anlauf
             self.store.record_nag(occurrence.id, now, message_id)
             result.notified.append(occurrence)
 

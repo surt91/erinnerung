@@ -274,3 +274,24 @@ async def test_kurzes_schlummern_wartet_nicht_auf_das_intervall(build_engine, no
     clock.advance(minutes=30)
     await engine.tick()
     assert len(notifier.sent) == 2, "danach gilt wieder das normale Intervall"
+
+
+async def test_waehrend_der_zustellung_bestaetigtes_nervt_nicht_mehr(build_engine, notifier):
+    engine, clock = build_engine(
+        make_config(weekly(id="a", title="A"), weekly(id="b", title="B")), FRIDAY_1759
+    )
+    await engine.tick()
+
+    original = notifier.send
+
+    async def send(occurrence, reminder):
+        # Telegram lässt sich Zeit, derweil wird die jeweils andere bestätigt.
+        for other in engine.store.open_occurrences():
+            if other.id != occurrence.id:
+                await engine.ack(other.id)
+        return await original(occurrence, reminder)
+
+    notifier.send = send
+    clock.advance(minutes=2)
+    await engine.tick()
+    assert len(notifier.sent) == 1

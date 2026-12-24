@@ -331,3 +331,18 @@ async def test_kommandoantwort_scheitert_ohne_absturz(neu):
     await neu.handlers.new(update, None)
 
     assert "pflanzen-giessen" in neu.service.config.reminders, "angelegt ist sie trotzdem"
+
+
+async def test_nach_gescheiterter_zustellung_kommt_sie_im_naechsten_durchlauf(wired):
+    flaky = FlakyBot(TimedOut(), TimedOut(), TimedOut())
+    wired.notifier.application.bot = flaky
+
+    await wired.engine.tick()
+    wired.clock.advance(minutes=2)
+    await wired.engine.tick()
+    assert flaky.sent == []
+
+    wired.clock.advance(seconds=30)
+    await wired.engine.tick()
+    assert len(flaky.sent) == 1, "nicht erst nach dem Nag-Intervall"
+    assert "2. Erinnerung" not in flaky.sent[0].text, "die erste kam ja nie an"
