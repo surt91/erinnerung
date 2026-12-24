@@ -195,6 +195,13 @@ class Engine:
         quiet_now = bool(settings.quiet_hours and settings.quiet_hours.contains(local_now))
         result.quiet = quiet_now
 
+        # Wieder da? Dann beginnt die Karenzzeit beim nächsten Fehlen von vorn.
+        self._missing_since = {
+            reminder_id: since
+            for reminder_id, since in self._missing_since.items()
+            if reminder_id not in self.config.reminders
+        }
+
         for listed in self.store.open_occurrences():
             # Frisch lesen: während vorherige Zustellungen auf Telegram warten,
             # kann diese hier schon bestätigt oder geschlummert worden sein.
@@ -216,7 +223,6 @@ class Engine:
                     occurrence.reminder_id,
                 )
                 continue
-            self._missing_since.pop(occurrence.reminder_id, None)
 
             if occurrence.due_at > now:
                 continue
