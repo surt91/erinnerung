@@ -134,3 +134,38 @@ def test_abgelaufener_cron_haelt_nichts_an():
     after = local(2026, 8, 1)
     assert occurrences_between(schedule, BERLIN, after, after + timedelta(days=1)) == []
     assert next_occurrence(schedule, BERLIN, after) is None
+
+
+@pytest.mark.parametrize(
+    "day, expected",
+    [
+        (28, ["28.01.", "28.02.", "28.03.", "28.04."]),
+        (29, ["29.01.", "28.02.", "29.03.", "29.04."]),
+        (30, ["30.01.", "28.02.", "30.03.", "30.04."]),
+        (31, ["31.01.", "28.02.", "31.03.", "30.04."]),
+    ],
+)
+def test_monatsende_in_kurzen_monaten(day, expected):
+    schedule = Schedule(every="month", day=day)
+    start, end = local(2027, 1, 1), local(2027, 5, 1)
+    found = occurrences_between(schedule, BERLIN, start, end)
+    assert [f"{moment.astimezone(BERLIN):%d.%m.}" for moment in found] == expected
+
+    einzeln = []
+    moment = next_occurrence(schedule, BERLIN, start)
+    while moment and moment < end:
+        einzeln.append(moment)
+        moment = next_occurrence(schedule, BERLIN, moment)
+    assert einzeln == found
+
+
+def test_monatsende_im_schaltjahr_nur_einmal():
+    schedule = Schedule(every="month", day=30)
+    found = occurrences_between(schedule, BERLIN, local(2028, 2, 1), local(2028, 3, 1))
+    assert found == [local(2028, 2, 29, 9)]
+
+
+def test_ausdruecklicher_cron_bleibt_woertlich():
+    schedule = Schedule(cron="0 9 31 * *")
+    found = occurrences_between(schedule, BERLIN, local(2027, 1, 1), local(2027, 5, 1))
+    assert found == [local(2027, 1, 31, 9), local(2027, 3, 31, 9)]

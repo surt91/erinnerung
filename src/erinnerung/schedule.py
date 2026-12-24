@@ -111,11 +111,19 @@ class Schedule(BaseModel):
     once: datetime | None = None
 
     _compiled: str | None = PrivateAttr(default=None)
+    # Zweiter Ausdruck für das, was einer allein nicht kann: 'monatlich am 30.', im
+    # Februar aber am letzten Tag.
+    _february: str | None = PrivateAttr(default=None)
 
     @property
     def cron_expr(self) -> str | None:
         """Der Cron-Ausdruck, zu dem dieser Zeitplan ausgewertet wird."""
         return self._compiled
+
+    @property
+    def cron_exprs(self) -> list[str]:
+        """Alle Cron-Ausdrücke; fällig ist, was auf einen davon passt."""
+        return [expr for expr in (self._compiled, self._february) if expr]
 
     @property
     def is_once(self) -> bool:
@@ -169,6 +177,11 @@ class Schedule(BaseModel):
                 day = self.day if self.day is not None else 1
                 if not 1 <= day <= 31:
                     raise ScheduleError(f"'day: {day}' liegt außerhalb von 1–31")
+                if day == 31:
+                    return f"{minute} {hour} L * *"  # L: letzter Tag des Monats
+                if day > 28:
+                    self._february = f"{minute} {hour} L 2 *"
+                    return f"{minute} {hour} {day} 1,3-12 *"
                 return f"{minute} {hour} {day} * *"
 
             if key in YEARLY:
@@ -235,17 +248,18 @@ def occurrences_between(
     local_stop = (until.astimezone(tz) + timedelta(hours=2)).replace(tzinfo=None)
 
     result: list[datetime] = []
-    cron = croniter(_expr(schedule), local_after)
-    for _ in count() if limit is None else range(limit):
-        try:
-            candidate = cron.get_next(datetime)
-        except CroniterBadDateError:
-            break  # kommt nie wieder, z.B. Cron mit abgelaufener Jahresangabe
-        if candidate > local_stop:
-            break
-        moment = _to_utc(candidate, tz)
-        if after < moment <= until:
-            result.append(moment)
+    for expr in _exprs(schedule):
+        cron = croniter(expr, local_after)
+        for _ in count() if limit is None else range(limit):
+            try:
+                candidate = cron.get_next(datetime)
+            except CroniterBadDateError:
+                break  # kommt nie wieder, z.B. Cron mit abgelaufener Jahresangabe
+            if candidate > local_stop:
+                break
+            moment = _to_utc(candidate, tz)
+            if after < moment <= until:
+                result.append(moment)
     # In der Lücke der Zeitumstellung überholen sich verschobene Termine.
     return sorted(set(result))
 
@@ -264,12 +278,12 @@ def _search_start(after: datetime, tz: ZoneInfo) -> datetime:
     return local.replace(tzinfo=None)
 
 
-def _expr(schedule: Schedule) -> str:
-    # Alles außer 'once' wird beim Validieren zu einem Cron-Ausdruck kompiliert.
-    expr = schedule.cron_expr
-    if expr is None:
+def _exprs(schedule: Schedule) -> list[str]:
+    # Alles außer 'once' wird beim Validieren zu Cron-Ausdrücken kompiliert.
+    exprs = schedule.cron_exprs
+    if not exprs:
         raise ValueError("Einmal-Termine haben keinen Cron-Ausdruck")
-    return expr
+    return exprs
 
 
 def next_occurrence(schedule: Schedule, tz: ZoneInfo, after: datetime) -> datetime | None:
@@ -278,7 +292,12 @@ def next_occurrence(schedule: Schedule, tz: ZoneInfo, after: datetime) -> dateti
         moment = _to_utc(schedule.once, tz)
         return moment if moment > after else None
 
-    cron = croniter(_expr(schedule), _search_start(after, tz))
+    candidates = [_next_match(expr, tz, after) for expr in _exprs(schedule)]
+    return min((moment for moment in candidates if moment), default=None)
+
+
+def _next_match(expr: str, tz: ZoneInfo, after: datetime) -> datetime | None:
+    cron = croniter(expr, _search_start(after, tz))
     try:
         while True:
             moment = _to_utc(cron.get_next(datetime), tz)

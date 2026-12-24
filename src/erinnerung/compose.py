@@ -107,6 +107,8 @@ _DATE_DE = re.compile(r"^(\d{1,2})\.(\d{1,2})\.?(\d{4})?$")
 _DATE_ISO = re.compile(r"^(\d{4})-(\d{1,2})-(\d{1,2})$")
 _DAY_ONLY = re.compile(r"^(\d{1,2})\.$")
 
+LAST_DAY_NOTE = " (in kürzeren Monaten am letzten Tag)"
+
 _SLUG_MAX = 32
 _UMLAUTS = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss"})
 
@@ -315,7 +317,7 @@ def _to_schedule(spec: _Spec, now: datetime) -> tuple[dict, str]:
             raise ComposeError(f"Den {day}. gibt es in keinem Monat.")
         return (
             {"every": "month", "day": day, "at": Quoted(at)},
-            f"monatlich am {day}. um {at}",
+            f"monatlich am {day}. um {at}" + (LAST_DAY_NOTE if day > 28 else ""),
         )
 
     if spec.period == "year":
