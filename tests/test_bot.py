@@ -5,8 +5,9 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from telegram import Chat, InaccessibleMessage
+from telegram import Chat, InaccessibleMessage, Message, MessageEntity, Update, User
 from telegram.error import BadRequest, RetryAfter, TimedOut
+from telegram.ext import ApplicationBuilder
 
 from erinnerung import bot as bot_module
 from erinnerung.bot import BotHandlers, TelegramNotifier
@@ -241,8 +242,6 @@ async def test_neu_aus_fremdem_chat_wird_ignoriert(neu):
 
 async def test_handler_lassen_sich_registrieren():
     """Fängt Vertipper in der Verdrahtung, ohne echtes Telegram."""
-    from telegram.ext import ApplicationBuilder
-
     application = ApplicationBuilder().token("123456:abcdefghijklmnopqrstuvwxyz").build()
     BotHandlers(Holder(), CHAT_ID).register(application)
 
@@ -412,3 +411,25 @@ async def test_neu_schreibt_nichts_solange_eine_andere_datei_kaputt_ist(neu):
     andere.unlink()
     await neu.handlers.new(update, None)
     assert set(neu.service.config.reminders) == {"pflanzen-giessen"}
+
+
+async def test_bearbeitete_nachricht_loest_kein_kommando_aus():
+    application = ApplicationBuilder().token("123456:abcdefghijklmnopqrstuvwxyz").build()
+    application.bot._bot_user = User(id=1, first_name="Bot", is_bot=True, username="testbot")
+    BotHandlers(Holder(), CHAT_ID).register(application)
+    message = Message(
+        message_id=1,
+        date=local(2026, 8, 7),
+        chat=Chat(id=CHAT_ID, type="private"),
+        from_user=User(id=2, first_name="Ich", is_bot=False),
+        text="/neu 18:00 Test",
+        entities=[MessageEntity(type="bot_command", offset=0, length=4)],
+    )
+    message.set_bot(application.bot)
+
+    def reagiert(update: Update) -> bool:
+        checks = [handler.check_update(update) for handler in application.handlers[0]]
+        return any(check not in (None, False) for check in checks)
+
+    assert reagiert(Update(1, message=message))
+    assert not reagiert(Update(2, edited_message=message))

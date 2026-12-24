@@ -24,7 +24,7 @@ from telegram.error import (
     TelegramError,
     TimedOut,
 )
-from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes
+from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, filters
 from yaml import YAMLError
 
 from . import compose
@@ -241,14 +241,19 @@ class BotHandlers:
         return self.engine.store
 
     def register(self, application: Application) -> None:
-        application.add_handler(CommandHandler(["start", "hilfe", "help"], self.help))
-        application.add_handler(CommandHandler(["neu", "new"], self.new))
-        application.add_handler(CommandHandler(["offen", "open"], self.open_items))
-        application.add_handler(CommandHandler(["erledigt", "done"], self.done))
-        application.add_handler(CommandHandler(["snooze", "schlummern"], self.snooze))
-        application.add_handler(CommandHandler(["plan", "naechste"], self.plan))
-        application.add_handler(CommandHandler("status", self.status))
-        application.add_handler(CommandHandler("reload", self.reload))
+        # Nur neue Nachrichten: sonst liefe ein Kommando beim Bearbeiten ein zweites Mal.
+        only_new = filters.UpdateType.MESSAGE
+        for names, handler in (
+            (["start", "hilfe", "help"], self.help),
+            (["neu", "new"], self.new),
+            (["offen", "open"], self.open_items),
+            (["erledigt", "done"], self.done),
+            (["snooze", "schlummern"], self.snooze),
+            (["plan", "naechste"], self.plan),
+            (["status"], self.status),
+            (["reload"], self.reload),
+        ):
+            application.add_handler(CommandHandler(names, handler, filters=only_new))
         application.add_handler(CallbackQueryHandler(self.on_button))
 
     # -- Zugangskontrolle --------------------------------------------------
