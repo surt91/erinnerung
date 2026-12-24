@@ -1,5 +1,11 @@
 from __future__ import annotations
 
+from datetime import datetime
+
+import pytest
+import yaml
+
+from erinnerung import compose, yamlio
 from erinnerung.archive import YamlArchiver
 from erinnerung.config import load_config
 
@@ -97,3 +103,30 @@ async def test_unbekannte_id_tut_nichts(tmp_path):
     _service, archiver = prepare(tmp_path)
     assert await archiver.archive("gibtsnicht") is False
     assert not (tmp_path / "archive").exists()
+
+
+async def test_letzten_eintrag_archivieren_und_neu_anlegen(tmp_path):
+    """/neu, erledigt, /neu: die Datei muss nach jedem Schritt lesbar bleiben."""
+    now = datetime(2026, 8, 7, 12, 0)
+
+    for title in ("Wäsche aufhängen", "Müll rausbringen"):
+        draft = compose.parse(f"in 2h {title}", now=now)
+        compose.write(draft, tmp_path, now=now)
+        config = load_config(tmp_path)
+        assert list(config.reminders) == [draft.reminder.id]
+
+        assert await YamlArchiver(FakeService(config)).archive(draft.reminder.id) is True
+        assert load_config(tmp_path).reminders == {}
+
+
+def test_unlesbares_wird_nicht_geschrieben(tmp_path):
+    path = tmp_path / "termine.yaml"
+    path.write_text(QUELLE, encoding="utf-8")
+
+    class KaputterParser:
+        def dump(self, _data, stream) -> None:
+            stream.write("reminders:\n  # Kommentar\n[]\n")
+
+    with pytest.raises(yaml.YAMLError):
+        yamlio.save(KaputterParser(), {}, path)
+    assert path.read_text(encoding="utf-8") == QUELLE

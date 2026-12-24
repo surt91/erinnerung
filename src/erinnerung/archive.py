@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from ruamel.yaml import YAML
+from ruamel.yaml.comments import CommentedSeq
 
 from . import yamlio
 from .config import ARCHIVE_DIR
@@ -47,8 +48,13 @@ class YamlArchiver:
         moment = datetime.now(self._service.config.tzinfo)
         self._write_archive(source.parent / ARCHIVE_DIR, entry, moment, parser)
 
+        if not entries:
+            # Der Kommentar des letzten Eintrags hängt noch an der Liste und
+            # würde vor das '[]' geschrieben — das ist kein gültiges YAML mehr.
+            data["reminders"] = CommentedSeq()
+
+        yamlio.save(parser, data, source)
         self._service.expect_own_write()
-        parser.dump(data, source)
         log.info("'%s' ins Archiv verschoben", reminder_id)
         return True
 

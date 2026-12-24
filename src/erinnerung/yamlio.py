@@ -8,8 +8,10 @@ geht es nur ums Zurückschreiben.
 
 from __future__ import annotations
 
+from io import StringIO
 from pathlib import Path
 
+import yaml as pyyaml
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
 
@@ -19,6 +21,19 @@ def parser() -> YAML:
     yaml.preserve_quotes = True
     yaml.indent(mapping=2, sequence=4, offset=2)
     return yaml
+
+
+def save(yaml: YAML, data, path: Path) -> None:
+    """Zurückschreiben — aber nur, was sich danach auch wieder lesen lässt.
+
+    Geprüft wird mit PyYAML, weil :mod:`erinnerung.config` damit liest. Wirft
+    ``yaml.YAMLError``, bevor die Datei angefasst wurde.
+    """
+    buffer = StringIO()
+    yaml.dump(data, buffer)
+    text = buffer.getvalue()
+    pyyaml.safe_load(text)
+    path.write_text(text, encoding="utf-8")
 
 
 def append_reminder(
@@ -41,16 +56,18 @@ def append_reminder(
         data = CommentedMap()
         if header:
             data.yaml_set_start_comment(header)
-    if not isinstance(data.get("reminders"), CommentedSeq):
+    if not data.get("reminders"):
+        # Auch eine leere Liste ersetzen: '[]' bliebe sonst im Flow-Stil, und
+        # dort macht der Kommentar über dem Eintrag die Datei unlesbar.
         data["reminders"] = CommentedSeq()
 
     entries = data["reminders"]
     entries.append(entry)
-    if comment:
+    if comment and not entries.fa.flow_style():
         try:
             entries.yaml_set_comment_before_after_key(len(entries) - 1, before=comment, indent=2)
         except AttributeError:
             pass  # ohne Kommentar ist auch in Ordnung
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    yaml.dump(data, path)
+    save(yaml, data, path)
