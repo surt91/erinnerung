@@ -122,6 +122,8 @@ class Engine:
 
         for reminder in self.config.reminders.values():
             lead = reminder.lead_delta
+            if lead:
+                self._catch_started_lead(reminder, last_tick, now, result)
             # Gesucht sind Termine, deren *Erinnerungszeitpunkt* ins Fenster fällt.
             # Bei Vorlauf liegt der Termin selbst entsprechend später.
             events = occurrences_between(reminder.schedule, tz, last_tick + lead, now + lead)
@@ -149,6 +151,32 @@ class Engine:
                     result.superseded.extend(
                         self.store.supersede_others(reminder.id, occurrence.id, now)
                     )
+
+    def _catch_started_lead(
+        self, reminder: Reminder, last_tick: datetime, now: datetime, result: TickResult
+    ) -> None:
+        """Der Vorlauf hatte schon begonnen, als der Eintrag dazukam: sofort erinnern.
+
+        Betrachtet wird nur der nächste, noch bevorstehende Termin. Gibt es zu ihm
+        bereits eine Instanz, gleich in welchem Zustand, passiert nichts.
+        """
+        lead = reminder.lead_delta
+        event_at = next_occurrence(reminder.schedule, self.config.tzinfo, now)
+        if event_at is None or event_at > last_tick + lead:
+            return  # der Vorlauf beginnt erst noch, das ist der Normalfall
+        occurrence = self.store.add_occurrence(
+            reminder_id=reminder.id,
+            title=reminder.title,
+            event_at=event_at,
+            due_at=now,
+            status=OPEN,
+            now=now,
+        )
+        if occurrence is None:
+            return
+        result.created.append(occurrence)
+        if reminder.on_overlap == "replace":
+            result.superseded.extend(self.store.supersede_others(reminder.id, occurrence.id, now))
 
     async def _settle_superseded(self, result: TickResult) -> None:
         for occurrence in result.superseded:

@@ -323,3 +323,57 @@ async def test_verschobener_einmaltermin_wird_nicht_archiviert(build_engine):
     neu = (await engine.tick()).created[0]
     await engine.ack(neu.id)
     assert archiv.ids == ["muell"]
+
+
+def geschenk(**kwargs) -> Reminder:
+    kwargs.setdefault("schedule", Schedule(once="2026-10-12T09:00"))
+    kwargs.setdefault("lead", "3d")
+    return Reminder(id="geschenk", title="Geschenk besorgen", **kwargs)
+
+
+async def test_vorlauf_schon_begonnen_erinnert_sofort(build_engine, notifier, store):
+    engine, clock = build_engine(make_config(), local(2026, 10, 10, 12))
+    await engine.tick()
+
+    engine.config = make_config(geschenk())  # Termin übermorgen, Vorlauf drei Tage
+    clock.advance(seconds=30)
+    result = await engine.tick()
+    assert len(notifier.sent) == 1
+    assert result.created[0].due_at == clock.moment, "offen seit jetzt, nicht seit gestern"
+
+    await engine.ack(result.created[0].id)
+    for _ in range(80):
+        clock.advance(hours=1)
+        await engine.tick()
+    assert len(notifier.sent) == 1, "bestätigt ist bestätigt, auch zum Termin selbst"
+
+
+async def test_vergangener_termin_mit_vorlauf_bleibt_still(build_engine, notifier, store):
+    engine, clock = build_engine(make_config(), local(2026, 10, 12, 9, 1))
+    await engine.tick()
+    engine.config = make_config(geschenk())
+    clock.advance(seconds=30)
+    await engine.tick()
+    assert notifier.sent == []
+    assert store.counts_by_status() == {}
+
+
+async def test_neustart_mit_bestehendem_zustand_erinnert_nicht_erneut(
+    build_engine, notifier, store
+):
+    """Alles, wozu es schon eine Instanz gibt, bleibt nach dem Update in Ruhe."""
+    config = make_config(geschenk(schedule=Schedule(every="day", at="09:00")))
+    engine, clock = build_engine(config, local(2026, 10, 1, 8, 59))
+    await engine.tick()
+    for _ in range(5 * 24):
+        clock.advance(hours=1)
+        for occurrence in (await engine.tick()).created:
+            await engine.ack(occurrence.id)
+    before = store.counts_by_status()
+    notifier.reset()
+
+    neu, clock = build_engine(config, clock.moment)
+    clock.advance(seconds=30)
+    await neu.tick()
+    assert notifier.sent == []
+    assert store.counts_by_status() == before
