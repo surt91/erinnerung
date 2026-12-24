@@ -43,6 +43,15 @@ class QuietHours(BaseModel):
     start: time = Field(default=time(22, 0), alias="from")
     end: time = Field(default=time(8, 0), alias="to")
 
+    @field_validator("start", "end", mode="before")
+    @classmethod
+    def _unquoted_time(cls, value: object) -> object:
+        # Ohne Anführungszeichen liest YAML 22:00 als Sexagesimalzahl 1320 — und
+        # Pydantic die wiederum als Sekunden, also 00:22.
+        if isinstance(value, int) and 0 <= value < 24 * 60:
+            return time(*divmod(value, 60))
+        return value
+
     def contains(self, moment: time) -> bool:
         if self.start == self.end:
             return False
@@ -143,7 +152,8 @@ def _read_yaml(path: Path) -> object:
     try:
         with path.open(encoding="utf-8") as handle:
             return yaml.safe_load(handle)
-    except yaml.YAMLError as exc:
+    except (yaml.YAMLError, ValueError) as exc:
+        # ValueError: Datum wie 2026-02-30 oder eine Datei, die kein UTF-8 ist.
         raise ConfigError(f"{path.name}: YAML lässt sich nicht lesen — {exc}") from exc
     except OSError as exc:
         raise ConfigError(f"{path.name}: Datei nicht lesbar — {exc}") from exc
@@ -169,7 +179,7 @@ def load_settings(config_dir: Path) -> Settings:
     if not isinstance(raw, dict):
         raise ConfigError(f"{SETTINGS_FILE}: erwartet wird eine Zuordnung von Einstellungen")
     try:
-        return Settings(**raw)
+        return Settings.model_validate(raw)
     except ValidationError as exc:
         raise ConfigError(_format_validation_error(exc, SETTINGS_FILE)) from exc
     except ValueError as exc:
@@ -212,7 +222,7 @@ def load_config(config_dir: Path) -> LoadedConfig:
                 f" ({entry['id']})" if isinstance(entry.get("id"), str) else ""
             )
             try:
-                reminder = Reminder(**entry)
+                reminder = Reminder.model_validate(entry)
             except ValidationError as exc:
                 raise ConfigError(_format_validation_error(exc, where)) from exc
             except (ScheduleError, ValueError) as exc:

@@ -104,6 +104,8 @@ def test_doppelte_id_nennt_beide_dateien(tmp_path):
         ("erinnerungen: []", "'reminders'"),
         ("reminders: {}", "Liste"),
         ("reminders: [\n  - kaputt", "YAML"),
+        ("reminders: [{id: x, title: t, schedule: {once: 2026-02-30}}]", "YAML"),
+        ("reminders: [{id: x, title: t, schedule: {every: day}, on: 1}]", "Eintrag 1"),
     ],
 )
 def test_fehler_werden_erklaert(tmp_path, content, hint):
@@ -153,3 +155,17 @@ def test_unbekannte_zeitzone(tmp_path):
     with pytest.raises(ConfigError) as info:
         load_config(tmp_path)
     assert "Unbekannte Zeitzone" in str(info.value)
+
+
+def test_ruhezeit_ohne_anfuehrungszeichen(tmp_path):
+    """YAML macht aus 22:00 die Zahl 1320 — gemeint ist trotzdem 22 Uhr."""
+    write(tmp_path, "settings.yaml", "quiet_hours: { from: 22:00, to: 08:00 }")
+    quiet = load_config(tmp_path).settings.quiet_hours
+    assert quiet is not None
+    assert (quiet.start, quiet.end) == (time(22, 0), time(8, 0))
+
+
+def test_kein_utf8_wird_erklaert(tmp_path):
+    (tmp_path / "test.yaml").write_bytes("reminders: [] # für".encode("latin-1"))
+    with pytest.raises(ConfigError, match=r"test\.yaml"):
+        load_config(tmp_path)
