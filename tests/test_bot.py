@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -25,6 +26,7 @@ class FakeBot:
     def __init__(self) -> None:
         self.sent: list[SimpleNamespace] = []
         self.deleted: list[int] = []
+        self.cleared: list[int] = []
         self._next_id = 500
 
     async def send_message(self, chat_id, text, reply_markup=None, parse_mode=None):
@@ -35,6 +37,9 @@ class FakeBot:
             )
         )
         return SimpleNamespace(message_id=self._next_id)
+
+    async def edit_message_reply_markup(self, chat_id, message_id, reply_markup=None):
+        self.cleared.append(message_id)
 
     async def delete_message(self, chat_id, message_id):
         self.deleted.append(message_id)
@@ -141,8 +146,11 @@ class FakeMessage:
         self.text = text
         self.replies: list[str] = []
 
-    async def reply_text(self, text, parse_mode=None) -> None:
+        self.markups: list = []
+
+    async def reply_text(self, text, parse_mode=None, reply_markup=None) -> None:
         self.replies.append(text)
+        self.markups.append(reply_markup)
 
 
 def command(text: str):
@@ -433,3 +441,61 @@ async def test_bearbeitete_nachricht_loest_kein_kommando_aus():
 
     assert reagiert(Update(1, message=message))
     assert not reagiert(Update(2, edited_message=message))
+
+
+@pytest.fixture
+async def zwei_offene(wired):
+    """Zwei verschiedene Erinnerungen, deren ids gleich anfangen."""
+    wired.engine.config = make_config(
+        *(
+            Reminder(id=i, title=i.title(), schedule=Schedule(every="friday", at="18:00"))
+            for i in ("mama", "muell")
+        )
+    )
+    await wired.engine.tick()
+    wired.clock.advance(minutes=2)
+    await wired.engine.tick()
+    wired.handlers = BotHandlers(wired.holder, CHAT_ID)
+    return wired
+
+
+async def druecke(wired, data: str) -> None:
+    async def nichts(*_args, **_kwargs) -> None: ...
+
+    chat = Chat(id=CHAT_ID, type="private")
+    message = InaccessibleMessage(chat=chat, message_id=1)
+    query = SimpleNamespace(data=data, message=message, answer=nichts)
+    await wired.handlers.on_button(SimpleNamespace(effective_chat=chat, callback_query=query), None)
+
+
+async def test_erledigt_fragt_bei_mehreren_treffern_nach(zwei_offene):
+    wired = zwei_offene
+    update, message = command("/erledigt m")
+    await wired.handlers.done(update, SimpleNamespace(args=["m"]))
+
+    assert len(wired.engine.store.open_occurrences()) == 2, "nicht raten"
+    assert "Welche" in message.replies[-1]
+    (muell,) = wired.engine.store.open_for_reminder("muell")
+    buttons = [row[0] for row in message.markups[-1].inline_keyboard]
+    (data,) = [b.callback_data for b in buttons if "Muell" in b.text]
+
+    await druecke(wired, data)
+    assert [o.reminder_id for o in wired.engine.store.open_occurrences()] == ["mama"]
+    assert wired.bot.cleared == [muell.message_id], "auch die Erinnerung verliert ihre Knöpfe"
+
+    await wired.handlers.done(update, SimpleNamespace(args=["m"]))
+    assert wired.engine.store.open_occurrences() == [], "eindeutig: ohne Rückfrage"
+
+
+async def test_snooze_fragt_bei_mehreren_treffern_nach(zwei_offene):
+    wired = zwei_offene
+    update, message = command("/snooze m 1h30m")
+    await wired.handlers.snooze(update, SimpleNamespace(args=["m", "1h30m"]))
+    assert all(o.snoozed_until is None for o in wired.engine.store.open_occurrences())
+
+    await druecke(wired, message.markups[-1].inline_keyboard[0][0].callback_data)
+    (until,) = [o.snoozed_until for o in wired.engine.store.open_occurrences() if o.snoozed_until]
+    assert until - wired.clock.moment == timedelta(minutes=90)
+
+    await wired.handlers.snooze(update, SimpleNamespace(args=["m", "bald"]))
+    assert "nicht verstanden" in message.replies[-1]

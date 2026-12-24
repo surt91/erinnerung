@@ -29,8 +29,8 @@ from yaml import YAMLError
 
 from . import compose
 from . import format as fmt
-from .config import INBOX_FILE, ConfigError, Reminder, load_config
-from .duration import format_duration
+from .config import INBOX_FILE, TOMORROW_ALIASES, ConfigError, Reminder, load_config
+from .duration import format_duration, parse_duration
 from .engine import HEARTBEAT, Engine, snooze_label
 from .schedule import next_occurrence
 from .store import ACKED, OPEN, Occurrence, Store
@@ -57,6 +57,20 @@ NEW_HELP = (
 
 
 PAUSED = "⚠️ Die Konfiguration ist fehlerhaft, ich erinnere gerade an nichts. Details: /reload"
+
+
+MAX_CHOICES = 10  # mehr Knöpfe unter einer Rückfrage sind keine Hilfe
+
+
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _short_spec(spec: str) -> str:
+    """Schlummerdauer prüfen und kürzen: in einen Knopf passen nur 64 Byte."""
+    if spec.strip().lower() in TOMORROW_ALIASES:
+        return "tomorrow"
+    return f"{int(parse_duration(spec).total_seconds())}s"
 
 
 def _escape(text: str) -> str:
@@ -385,6 +399,27 @@ class BotHandlers:
             return exact
         return [o for o in occurrences if o.reminder_id.lower().startswith(needle)]
 
+    async def _ask_which(
+        self,
+        update: Update,
+        matches: list[Occurrence],
+        icon: str,
+        callback_data: Callable[[Occurrence], str],
+    ) -> None:
+        """Mehrere Treffer: nicht raten, sondern je Instanz einen Knopf anbieten."""
+        rows = []
+        for occurrence in matches[:MAX_CHOICES]:
+            due = fmt.stamp(self.engine.local(occurrence.due_at))
+            label = f"{icon} {_clip(occurrence.title, 40)} · {due}"
+            rows.append([InlineKeyboardButton(label, callback_data=callback_data(occurrence))])
+        rest = len(matches) - len(rows)
+        more = f" (die ältesten {len(rows)}, {rest} weitere zeigt /offen)" if rest else ""
+        await reply(
+            update.effective_message,
+            f"Das passt auf {len(matches)} offene Erinnerungen{more}. Welche meinst du?",
+            reply_markup=InlineKeyboardMarkup(rows),
+        )
+
     async def done(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not self._allowed(update):
             return
@@ -399,16 +434,18 @@ class BotHandlers:
             )
             return
 
+        if len(matches) > 1:
+            await self._ask_which(update, matches, "✅", lambda o: f"{DONE}:{o.id}")
+            return
+
         occurrence = await self.engine.ack(matches[0].id)
         if occurrence is None:
             await reply(update.effective_message, "Das war schon erledigt.")
             return
-        await self._clear_message(matches[0], "✅ erledigt")
-        rest = len(matches) - 1
-        suffix = f" (noch {rest} weitere offen)" if rest else ""
+        await self._clear_message(matches[0])
         await reply(
             update.effective_message,
-            f"✅ <b>{_escape(occurrence.title)}</b> erledigt{suffix}",
+            f"✅ <b>{_escape(occurrence.title)}</b> erledigt",
             parse_mode=ParseMode.HTML,
         )
 
@@ -423,6 +460,15 @@ class BotHandlers:
         matches = self._find_open(args[0])
         if not matches:
             await reply(update.effective_message, f"Zu '{args[0]}' ist gerade nichts offen.")
+            return
+
+        if len(matches) > 1:
+            try:
+                spec = _short_spec(args[1])
+            except ValueError as exc:
+                await reply(update.effective_message, str(exc))
+                return
+            await self._ask_which(update, matches, "⏰", lambda o: f"{SNOOZE}:{o.id}:{spec}")
             return
 
         try:
@@ -542,6 +588,9 @@ class BotHandlers:
             await answer(query, fallback)
             return
         await answer(query, note)
+        if query.message is None or query.message.message_id != occurrence.message_id:
+            # Knopf unter einer Rückfrage: die Erinnerung selbst ist eine andere Nachricht.
+            await self._clear_message(occurrence)
         await self._append_note(
             query,
             f"{note} um {fmt.clock(self.engine.local(self.engine.clock()))}",
@@ -563,7 +612,7 @@ class BotHandlers:
             ignore=(BadRequest,),  # unverändert oder zu alt — der Knopf hat trotzdem gewirkt
         )
 
-    async def _clear_message(self, occurrence: Occurrence, note: str) -> None:
+    async def _clear_message(self, occurrence: Occurrence) -> None:
         """Nach /erledigt die zugehörige Nachricht entschärfen."""
         if occurrence.message_id is None:
             return
