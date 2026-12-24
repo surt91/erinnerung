@@ -295,3 +295,31 @@ async def test_waehrend_der_zustellung_bestaetigtes_nervt_nicht_mehr(build_engin
     clock.advance(minutes=2)
     await engine.tick()
     assert len(notifier.sent) == 1
+
+
+async def test_verschobener_einmaltermin_wird_nicht_archiviert(build_engine):
+    class Archiv:
+        def __init__(self) -> None:
+            self.ids: list[str] = []
+
+        async def archive(self, reminder_id: str) -> bool:
+            self.ids.append(reminder_id)
+            return True
+
+    engine, clock = build_engine(
+        make_config(weekly(schedule=Schedule(once="2026-08-07T18:00"))), FRIDAY_1759
+    )
+    engine.archiver = archiv = Archiv()
+    await engine.tick()
+    clock.advance(minutes=2)
+    alt = (await engine.tick()).created[0]
+
+    # In der YAML auf morgen verschoben, dann die alte Nachricht bestätigt.
+    engine.config = make_config(weekly(schedule=Schedule(once="2026-08-08T18:00")))
+    await engine.ack(alt.id)
+    assert archiv.ids == [], "der neue Termin steht noch aus"
+
+    clock.advance(days=1)
+    neu = (await engine.tick()).created[0]
+    await engine.ack(neu.id)
+    assert archiv.ids == ["muell"]

@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 
 from .config import TOMORROW_ALIASES, LoadedConfig, Reminder
 from .duration import parse_duration
-from .schedule import occurrences_between
+from .schedule import next_occurrence, occurrences_between
 from .store import ACKED, EXPIRED, OPEN, REMOVED, SKIPPED, Occurrence, Store
 
 log = logging.getLogger(__name__)
@@ -211,8 +211,14 @@ class Engine:
         reminder = self.config.reminders.get(occurrence.reminder_id)
 
         # Einmalige Termine sind mit der Bestätigung erledigt und wandern
-        # aus der Konfiguration ins Archiv.
-        if self.archiver and reminder and reminder.schedule.is_once:
+        # aus der Konfiguration ins Archiv. Außer das Datum wurde inzwischen nach
+        # hinten verschoben: dann steht der eigentliche Termin noch bevor.
+        if (
+            self.archiver
+            and reminder
+            and reminder.schedule.is_once
+            and next_occurrence(reminder.schedule, self.tzinfo, occurrence.event_at) is None
+        ):
             try:
                 await self.archiver.archive(reminder.id)
             except Exception:  # Archivieren darf das Quittieren nie kaputtmachen
