@@ -59,6 +59,9 @@ NEW_HELP = (
 PAUSED = "⚠️ Die Konfiguration ist fehlerhaft, ich erinnere gerade an nichts. Details: /reload"
 
 
+MAX_MESSAGE = 4000  # Telegram erlaubt 4096 Zeichen
+MAX_TITLE = 200
+MAX_TEXT = 3000
 MAX_CHOICES = 10  # mehr Knöpfe unter einer Rückfrage sind keine Hilfe
 
 
@@ -75,6 +78,10 @@ def _short_spec(spec: str) -> str:
 
 def _escape(text: str) -> str:
     return html.escape(text, quote=False)
+
+
+def _title(text: str) -> str:
+    return _escape(_clip(text, MAX_TITLE))
 
 
 RETRY_DELAYS = (2.0, 5.0)  # zwei Nachfassversuche, dann war es kein Wackler mehr
@@ -132,6 +139,22 @@ def _seconds(retry_after) -> float:
 async def reply(message, text: str, **kwargs) -> None:
     """Antwort auf ein Kommando — scheitert sie, bleibt es beim Logeintrag."""
     await call(lambda: message.reply_text(text, **kwargs), "Antwort im Chat")
+
+
+async def reply_lines(message, lines: list[str]) -> None:
+    """Lange Listen auf mehrere Nachrichten verteilen, statt an Telegrams Grenze zu scheitern.
+
+    Getrennt wird nur zwischen den Zeilen, damit kein HTML-Tag zerreißt.
+    """
+    chunk: list[str] = []
+    size = 0
+    for line in lines:
+        if chunk and size + len(line) + 1 > MAX_MESSAGE:
+            await reply(message, "\n".join(chunk), parse_mode=ParseMode.HTML)
+            chunk, size = [], 0
+        chunk.append(line)
+        size += len(line) + 1
+    await reply(message, "\n".join(chunk), parse_mode=ParseMode.HTML)
 
 
 async def answer(query, text: str | None = None) -> None:
@@ -198,9 +221,9 @@ class TelegramNotifier:
         now = engine.clock()
         due_local = engine.local(occurrence.due_at)
 
-        lines = [f"🔔 <b>{_escape(occurrence.title)}</b>"]
+        lines = [f"🔔 <b>{_title(occurrence.title)}</b>"]
         if reminder and reminder.text:
-            lines.append(_escape(reminder.text))
+            lines.append(_escape(_clip(reminder.text, MAX_TEXT)))
 
         detail = []
         if occurrence.has_lead:
@@ -348,9 +371,9 @@ class BotHandlers:
 
     def _confirm(self, draft: compose.Draft) -> str:
         reminder = draft.reminder
-        lines = [f"➕ <b>{_escape(reminder.title)}</b>"]
+        lines = [f"➕ <b>{_title(reminder.title)}</b>"]
         if reminder.text:
-            lines.append(_escape(reminder.text))
+            lines.append(_escape(_clip(reminder.text, MAX_TEXT)))
 
         detail = [draft.description]
         now = self.engine.clock()
@@ -385,10 +408,10 @@ class BotHandlers:
             if occurrence.snoozed_until and occurrence.snoozed_until > now:
                 note += f", schlummert bis {fmt.clock(self.engine.local(occurrence.snoozed_until))}"
             lines.append(
-                f"• <b>{_escape(occurrence.title)}</b> — {note}\n"
+                f"• <b>{_title(occurrence.title)}</b> — {note}\n"
                 f"  <code>/erledigt {_escape(occurrence.reminder_id)}</code>"
             )
-        await reply(update.effective_message, "\n".join(lines), parse_mode=ParseMode.HTML)
+        await reply_lines(update.effective_message, lines)
 
     def _find_open(self, needle: str) -> list[Occurrence]:
         """Offene Instanzen zu einer Erinnerungs-id, auch bei Teileingabe."""
@@ -445,7 +468,7 @@ class BotHandlers:
         await self._clear_message(matches[0])
         await reply(
             update.effective_message,
-            f"✅ <b>{_escape(occurrence.title)}</b> erledigt",
+            f"✅ <b>{_title(occurrence.title)}</b> erledigt",
             parse_mode=ParseMode.HTML,
         )
 
@@ -482,7 +505,7 @@ class BotHandlers:
         occurrence, until = snoozed
         await reply(
             update.effective_message,
-            f"⏰ <b>{_escape(occurrence.title)}</b> meldet sich wieder um "
+            f"⏰ <b>{_title(occurrence.title)}</b> meldet sich wieder um "
             f"{fmt.clock(self.engine.local(until))} ({fmt.day(self.engine.local(until))})",
             parse_mode=ParseMode.HTML,
         )
@@ -516,8 +539,8 @@ class BotHandlers:
                 if moment
                 else "kein weiterer Termin"
             )
-            lines.append(f"• <b>{_escape(title)}</b> — {when}")
-        await reply(update.effective_message, "\n".join(lines), parse_mode=ParseMode.HTML)
+            lines.append(f"• <b>{_title(title)}</b> — {when}")
+        await reply_lines(update.effective_message, lines)
 
     async def status(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not self._allowed(update):

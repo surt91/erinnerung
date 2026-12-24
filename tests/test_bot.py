@@ -499,3 +499,40 @@ async def test_snooze_fragt_bei_mehreren_treffern_nach(zwei_offene):
 
     await wired.handlers.snooze(update, SimpleNamespace(args=["m", "bald"]))
     assert "nicht verstanden" in message.replies[-1]
+
+
+async def test_lange_listen_kommen_in_mehreren_nachrichten(wired):
+    wired.engine.config = make_config(
+        *(
+            Reminder(
+                id=f"nr-{n}",
+                title=f"Erinnerung <{n}> mit einem etwas längeren Titel",
+                schedule=Schedule(every="friday", at="18:00"),
+            )
+            for n in range(100)
+        )
+    )
+    await wired.engine.tick()
+    wired.clock.advance(minutes=2)
+    await wired.engine.tick()
+    handlers = BotHandlers(wired.holder, CHAT_ID)
+
+    for handler in (handlers.plan, handlers.open_items):
+        update, message = command("/x")
+        await handler(update, None)
+        assert len(message.replies) > 1
+        assert all(len(text) <= 4096 for text in message.replies)
+        assert all(text.count("<b>") == text.count("</b>") for text in message.replies)
+        ganz = "\n".join(message.replies)
+        assert all(f"&lt;{n}&gt;" in ganz for n in range(100))
+
+
+async def test_ueberlange_beschreibung_wird_gekuerzt_zugestellt(wired):
+    wired.engine.config = make_config(
+        Reminder(id="x", title="t" * 500, text="x" * 9000, schedule=Schedule(every="day"))
+    )
+    wired.clock.set(local(2026, 8, 7, 8, 59))
+    await wired.engine.tick()
+    wired.clock.advance(minutes=2)
+    await wired.engine.tick()
+    assert len(wired.bot.sent[-1].text) <= 4096

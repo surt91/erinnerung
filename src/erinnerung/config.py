@@ -150,6 +150,11 @@ class LoadedConfig:
         return self.settings.tzinfo
 
 
+def _shorten(message: str) -> str:
+    # Muss samt Rahmen in eine Telegram-Nachricht passen.
+    return message if len(message) <= 3000 else message[:3000] + "…"
+
+
 def _read_yaml(path: Path) -> object:
     try:
         with path.open(encoding="utf-8") as handle:
@@ -169,7 +174,7 @@ def _format_validation_error(exc: ValidationError, where: str) -> str:
         # will das niemand lesen.
         message = error["msg"].removeprefix("Value error, ")
         lines.append(f"  {location + ': ' if location else ''}{message}")
-    return f"{where}:\n" + "\n".join(lines)
+    return _shorten(f"{where}:\n" + "\n".join(lines))
 
 
 def load_settings(config_dir: Path) -> Settings:
