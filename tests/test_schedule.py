@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import timedelta
+
 import pytest
 from pydantic import ValidationError
 
@@ -89,3 +91,46 @@ def test_zeitumstellung_haelt_die_wanduhrzeit():
     assert {m.hour for m in lokal} == {9}
     # In UTC verschiebt sich der Zeitpunkt um eine Stunde — genau das ist gewollt.
     assert {m.hour for m in moments} == {7, 8}
+
+
+def test_termin_in_der_uebersprungenen_stunde_kommt_eine_stunde_spaeter():
+    """Am 28.03.2027 gibt es 02:30 nicht. Im 30-Sekunden-Takt darf das nicht durchrutschen."""
+    schedule = Schedule(every="day", at="02:30")
+    takt = timedelta(seconds=30)
+    start = local(2027, 3, 28, 0, 0)
+
+    found = []
+    for step in range(12 * 120):
+        after = start + step * takt
+        found += occurrences_between(schedule, BERLIN, after, after + takt)
+
+    assert found == [local(2027, 3, 28, 3, 30)]
+    assert next_occurrence(schedule, BERLIN, local(2027, 3, 28, 3, 10)) == found[0]
+
+
+def test_doppelte_stunde_zaehlt_nur_einmal():
+    schedule = Schedule(every="day", at="02:30")
+    start = local(2026, 10, 25, 0, 0)
+    found = []
+    for step in range(12 * 120):
+        after = start + step * timedelta(seconds=30)
+        found += occurrences_between(schedule, BERLIN, after, after + timedelta(seconds=30))
+    assert len(found) == 1
+
+
+@pytest.mark.parametrize("kwargs", [{"every": "year", "date": "02-30"}, {"cron": "0 9 31 4 *"}])
+def test_unmoegliches_datum_faellt_beim_laden_auf(kwargs):
+    with pytest.raises(ValidationError, match="Ungültiger Zeitplan"):
+        Schedule(**kwargs)
+
+
+def test_schalttag_ist_erlaubt():
+    schedule = Schedule(every="year", date="02-29")
+    assert next_occurrence(schedule, BERLIN, local(2026, 1, 1)) == local(2028, 2, 29, 9)
+
+
+def test_abgelaufener_cron_haelt_nichts_an():
+    schedule = Schedule(cron="0 9 1 1 * 0 2025")
+    after = local(2026, 8, 1)
+    assert occurrences_between(schedule, BERLIN, after, after + timedelta(days=1)) == []
+    assert next_occurrence(schedule, BERLIN, after) is None

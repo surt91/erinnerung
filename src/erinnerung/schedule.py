@@ -11,7 +11,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from croniter import CroniterBadCronError, croniter
+from croniter import CroniterBadDateError, croniter
 from pydantic import BaseModel, ConfigDict, PrivateAttr, model_validator
 
 # Cron kennt nur englische Kürzel; hier darf man großzügiger schreiben.
@@ -55,6 +55,10 @@ _TIME = re.compile(r"^(\d{1,2}):(\d{2})$")
 _MONTH_DAY = re.compile(r"^(\d{1,2})[-.](\d{1,2})\.?$")
 
 DEFAULT_TIME = "09:00"
+
+# Startpunkt für die Probe beim Laden. Fest, damit ein Cron-Ausdruck mit
+# Jahresangabe nicht eines Tages die ganze Konfiguration ungültig macht.
+_LONG_AGO = datetime(2000, 1, 1)
 
 
 class ScheduleError(ValueError):
@@ -138,8 +142,10 @@ class Schedule(BaseModel):
         self._compiled = self.cron.strip() if self.cron else self._sugar_to_cron()
 
         try:
-            croniter(self._compiled)
-        except (CroniterBadCronError, ValueError) as exc:
+            # Auch eine Fälligkeit suchen: den 30. Februar findet erst get_next() unmöglich,
+            # und zur Laufzeit hielte er den Durchlauf für alle Erinnerungen an.
+            croniter(self._compiled, _LONG_AGO).get_next(datetime)
+        except ValueError as exc:
             source = (
                 f"cron '{self.cron}'" if self.cron else f"'{self._compiled}' (aus der Kurzform)"
             )
@@ -222,7 +228,7 @@ def occurrences_between(
         moment = _to_utc(schedule.once, tz)
         return [moment] if after < moment <= until else []
 
-    local_after = after.astimezone(tz).replace(tzinfo=None)
+    local_after = _search_start(after, tz)
     # Zwei Stunden Zuschlag, weil die Umrechnung lokal -> UTC rund um die
     # Zeitumstellung nicht streng monoton ist. Gefiltert wird ohnehin in UTC.
     local_stop = (until.astimezone(tz) + timedelta(hours=2)).replace(tzinfo=None)
@@ -230,13 +236,31 @@ def occurrences_between(
     result: list[datetime] = []
     cron = croniter(_expr(schedule), local_after)
     for _ in range(limit):
-        candidate = cron.get_next(datetime)
+        try:
+            candidate = cron.get_next(datetime)
+        except CroniterBadDateError:
+            break  # kommt nie wieder, z.B. Cron mit abgelaufener Jahresangabe
         if candidate > local_stop:
             break
         moment = _to_utc(candidate, tz)
         if after < moment <= until:
             result.append(moment)
-    return result
+    # In der Lücke der Zeitumstellung überholen sich verschobene Termine.
+    return sorted(set(result))
+
+
+def _search_start(after: datetime, tz: ZoneInfo) -> datetime:
+    """Ab welcher Wanduhrzeit Cron suchen muss, um alles nach ``after`` zu finden.
+
+    Kurz nach der Umstellung auf Sommerzeit zeigt die Uhr schon 03:30, während ein
+    Termin um 02:30 erst jetzt drankommt — er läge hinter dem Suchbeginn. Dann
+    früher anfangen; die Aufrufer filtern ohnehin in UTC.
+    """
+    local = after.astimezone(tz)
+    earlier = (after.astimezone(UTC) - timedelta(hours=2)).astimezone(tz)
+    if earlier.utcoffset() != local.utcoffset():
+        local = earlier
+    return local.replace(tzinfo=None)
 
 
 def _expr(schedule: Schedule) -> str:
@@ -253,10 +277,11 @@ def next_occurrence(schedule: Schedule, tz: ZoneInfo, after: datetime) -> dateti
         moment = _to_utc(schedule.once, tz)
         return moment if moment > after else None
 
-    local_after = after.astimezone(tz).replace(tzinfo=None)
-    cron = croniter(_expr(schedule), local_after)
-    for _ in range(10):
-        moment = _to_utc(cron.get_next(datetime), tz)
-        if moment > after:
-            return moment
-    return None
+    cron = croniter(_expr(schedule), _search_start(after, tz))
+    try:
+        while True:
+            moment = _to_utc(cron.get_next(datetime), tz)
+            if moment > after:
+                return moment
+    except CroniterBadDateError:
+        return None
