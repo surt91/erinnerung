@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime, timedelta
+from itertools import count
 from zoneinfo import ZoneInfo
 
 from croniter import CroniterBadDateError, croniter
@@ -213,7 +214,7 @@ def occurrences_between(
     tz: ZoneInfo,
     after: datetime,
     until: datetime,
-    limit: int = 1000,
+    limit: int | None = 1000,
 ) -> list[datetime]:
     """Alle Fälligkeiten in ``(after, until]``, als UTC-Zeitpunkte.
 
@@ -235,7 +236,7 @@ def occurrences_between(
 
     result: list[datetime] = []
     cron = croniter(_expr(schedule), local_after)
-    for _ in range(limit):
+    for _ in count() if limit is None else range(limit):
         try:
             candidate = cron.get_next(datetime)
         except CroniterBadDateError:

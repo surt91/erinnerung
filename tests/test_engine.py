@@ -417,3 +417,16 @@ async def test_kurz_fehlender_eintrag_bleibt_offen(build_engine, notifier, store
 )
 def test_morgen_frueh(now, expected):
     assert resolve_snooze("tomorrow", now, make_config()) == expected
+
+
+async def test_lange_auszeit_verliert_das_frische_nicht(build_engine, notifier, store):
+    """Fünf Tage im 5-Minuten-Takt sind mehr als 1000 Termine."""
+    reminder = weekly(schedule=Schedule(cron="*/5 * * * *"))
+    engine, clock = build_engine(make_config(reminder), local(2026, 8, 1, 12))
+    await engine.tick()
+
+    clock.advance(days=5)
+    await engine.tick()
+    (offen,) = store.open_occurrences()
+    assert offen.due_at == clock.moment
+    assert len(notifier.sent) == 1

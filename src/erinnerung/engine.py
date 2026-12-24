@@ -139,7 +139,15 @@ class Engine:
                 self._catch_started_lead(reminder, last_tick, now, result)
             # Gesucht sind Termine, deren *Erinnerungszeitpunkt* ins Fenster fällt.
             # Bei Vorlauf liegt der Termin selbst entsprechend später.
-            events = occurrences_between(reminder.schedule, tz, last_tick + lead, now + lead)
+            # Getrennt gesucht: was ohnehin verfallen ist, darf gedeckelt werden, aber
+            # nicht auf Kosten dessen, was noch im Kulanzfenster liegt.
+            fresh_from = max(last_tick, min(cutoff, now))
+            events = [
+                *occurrences_between(reminder.schedule, tz, last_tick + lead, fresh_from + lead),
+                *occurrences_between(
+                    reminder.schedule, tz, fresh_from + lead, now + lead, limit=None
+                ),
+            ]
             for event_at in events:
                 due_at = event_at - lead
                 overdue = due_at < cutoff
