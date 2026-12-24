@@ -130,3 +130,51 @@ def test_unlesbares_wird_nicht_geschrieben(tmp_path):
     with pytest.raises(yaml.YAMLError):
         yamlio.save(KaputterParser(), {}, path)
     assert path.read_text(encoding="utf-8") == QUELLE
+
+
+async def archiviere(tmp_path, text: str, reminder_id: str) -> str:
+    path = tmp_path / "termine.yaml"
+    path.write_text(text, encoding="utf-8")
+    vorher = set(load_config(tmp_path).reminders)
+    assert await YamlArchiver(FakeService(load_config(tmp_path))).archive(reminder_id) is True
+    assert set(load_config(tmp_path).reminders) == vorher - {reminder_id}
+    return path.read_text(encoding="utf-8")
+
+
+def eintrag(name: str) -> str:
+    return f"  - id: {name}\n    title: {name}\n    schedule:\n      once: 2026-10-01 09:00\n"
+
+
+async def test_nur_der_kommentar_von_neu_geht_mit(tmp_path):
+    def angelegt(stunde: int) -> str:
+        return f"  # angelegt am 07.08.2026 um {stunde}:00\n"
+
+    a, b, c = (
+        angelegt(10) + eintrag("a"),
+        angelegt(11) + eintrag("b"),
+        angelegt(12) + eintrag("c"),
+    )
+    kopf = "# Kopf\nreminders:\n"
+    assert await archiviere(tmp_path, kopf + a + b + c, "a") == kopf + b + c
+    assert await archiviere(tmp_path, kopf + a + b + c, "b") == kopf + a + c
+    assert await archiviere(tmp_path, kopf + a + b + c, "c") == kopf + a + b
+    assert await archiviere(tmp_path, kopf + a, "a") == "# Kopf\nreminders: []\n"
+
+
+async def test_eigene_kommentare_bleiben_an_ihrem_platz(tmp_path):
+    text = (
+        "reminders:\n  # Haushalt\n" + eintrag("a") + "\n  # zu b\n" + eintrag("b") + "\n# Ende\n"
+    )
+    assert await archiviere(tmp_path, text, "a") == (
+        "reminders:\n  # Haushalt\n\n  # zu b\n" + eintrag("b") + "\n# Ende\n"
+    )
+    assert await archiviere(tmp_path, text, "b") == (
+        "reminders:\n  # Haushalt\n" + eintrag("a") + "\n  # zu b\n\n# Ende\n"
+    )
+
+
+async def test_ungewoehnlicher_aufbau_geht_ueber_den_umweg(tmp_path):
+    flow = "{id: %s, title: t, schedule: {once: 2026-10-01 09:00}}"
+    await archiviere(tmp_path, f"reminders: [{flow % 'a'}, {flow % 'b'}]\n", "a")
+    await archiviere(tmp_path, f"reminders: [{flow % 'a'}]\n", "a")
+    await archiviere(tmp_path, "reminders:\n  -\n" + eintrag("a").replace("- ", "  "), "a")

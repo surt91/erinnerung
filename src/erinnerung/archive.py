@@ -41,6 +41,7 @@ class YamlArchiver:
         if index is None:
             return False
 
+        shortened = yamlio.cut_entry(source.read_text(encoding="utf-8"), entries, index)
         entry = entries.pop(index)
 
         # Erst das Archiv schreiben, dann die Quelle kürzen: geht dazwischen
@@ -48,15 +49,22 @@ class YamlArchiver:
         moment = datetime.now(self._service.config.tzinfo)
         self._write_archive(source.parent / ARCHIVE_DIR, entry, moment, parser)
 
-        if not entries:
+        if shortened is not None:
+            source.write_text(shortened, encoding="utf-8")
+        else:
+            self._rewrite(source, data, parser)
+        self._service.expect_own_write()
+        log.info("'%s' ins Archiv verschoben", reminder_id)
+        return True
+
+    def _rewrite(self, source: Path, data, parser: YAML) -> None:
+        """Ausweg für alles, was sich nicht zeilenweise herausschneiden lässt."""
+        if not data["reminders"]:
             # Der Kommentar des letzten Eintrags hängt noch an der Liste und
             # würde vor das '[]' geschrieben — das ist kein gültiges YAML mehr.
             data["reminders"] = CommentedSeq()
 
         yamlio.save(parser, data, source)
-        self._service.expect_own_write()
-        log.info("'%s' ins Archiv verschoben", reminder_id)
-        return True
 
     def _write_archive(self, archive_dir: Path, entry, moment: datetime, parser: YAML) -> None:
         yamlio.append_reminder(
