@@ -125,7 +125,8 @@ Beispielkonfiguration, `.env.example`.
 **Phase 2 — Config-Layer**
 Pydantic-Modelle für `Reminder`, `Schedule`, `Nag`, `Settings`. Parser für Kurzform *und*
 Cron, Dauer-Parser (`30m`, `3d`, `tomorrow`). Loader über den Ordner mit Prüfung auf
-doppelte IDs. Fehler schlagen beim Start fehl, nicht erst zur Laufzeit.
+doppelte IDs. Fehler fallen beim Laden auf, nicht erst bei der Fälligkeit; ist die YAML schon
+beim Start kaputt, wartet der Bot auf die Korrektur und meldet sie im Chat.
 
 **Phase 3 — Occurrence-Engine**
 DB-Schema + Migrationen, `next_occurrences(reminder, from, to)`, Tick-Loop mit

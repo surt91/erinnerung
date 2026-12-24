@@ -93,7 +93,10 @@ umsortieren oder in eigene Dateien verschieben ist jederzeit erlaubt.
 Im Ordner `config/` dürfen beliebig viele `*.yaml` liegen, jede mit beliebig vielen
 Erinnerungen. Änderungen greifen innerhalb von Sekunden — der Bot beobachtet den Ordner.
 Ist eine Datei kaputt, bleibt die bisherige Konfiguration aktiv und du bekommst die
-Fehlermeldung in den Chat.
+Fehlermeldung in den Chat. Ist sie das schon beim Start, läuft der Bot trotzdem, erinnert
+aber an nichts, bis du sie korrigierst; danach holt er Verpasstes nach. `/neu` legt so
+lange nichts an. Konfliktkopien von Syncthing (`*.sync-conflict-*.yaml`) werden nicht
+mitgeladen, sondern beim Neuladen im Chat gemeldet.
 
 ```yaml
 reminders:
@@ -118,6 +121,7 @@ reminders:
 | Mehrere Wochentage | `every: [mon, wed, fri]` + `at: "07:30"` |
 | Täglich | `every: day` + `at: "19:00"` |
 | Monatlich am 1. | `every: month` + `day: 1` |
+| Am Monatsende | `every: month` + `day: 31` (in kürzeren Monaten am letzten Tag) |
 | Jährlich am 12.10. | `every: year` + `date: "10-12"` |
 | Alles Exotische | `cron: "0 20 * * SUN"` |
 | Einmalig | `once: 2026-10-01 09:00` |
@@ -146,7 +150,7 @@ Dauern schreibst du als `45s`, `30m`, `2h`, `1h30m`, `3d`, `1w`.
 |---|---|
 | `/neu freitag 18:00 Biotonne rausstellen` | Neue Erinnerung anlegen (siehe oben) |
 | `/offen` | Was gerade auf dich wartet |
-| `/erledigt muell-bio` | Bestätigen ohne Knopfdruck (Teileingabe reicht) |
+| `/erledigt muell-bio` | Bestätigen ohne Knopfdruck (Teileingabe reicht, bei mehreren Treffern fragt der Bot nach) |
 | `/snooze muell-bio 2h` | Später nochmal |
 | `/plan` | Nächste Fälligkeit jeder Erinnerung |
 | `/status` | Zeitzone, offene Posten, letzter Durchlauf |
@@ -174,7 +178,14 @@ Auszeit wird nachgeholt, was innerhalb des `catchup_window` fällig gewesen wär
 erhalten. Der Archivordner wird nicht mehr als Konfiguration gelesen.
 
 **Aus der YAML gelöscht** heißt „will ich nicht mehr": eine noch offene Instanz wird
-beim nächsten Durchlauf still geschlossen.
+nach zehn Minuten still geschlossen. So lange hast du Zeit, einen Eintrag von einer Datei
+in eine andere zu verschieben; genervt wird währenddessen nicht.
+
+**Vorlauf schon angebrochen.** Trägst du einen Termin mit `lead: 3d` erst zwei Tage vorher
+ein, kommt die Erinnerung sofort. Vergangene Termine lösen nichts mehr aus.
+
+**Bearbeitete Nachrichten** führen kein Kommando aus: Wer ein `/neu` korrigieren will,
+schickt es neu und löscht den ersten Eintrag aus `config/inbox.yaml`.
 
 **Zeitumstellung.** Gerechnet wird in lokaler Wanduhrzeit, gespeichert in UTC. `18:00`
 bleibt also auch nach der Umstellung `18:00`. Ein Termin, der in der Nacht der
