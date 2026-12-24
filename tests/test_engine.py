@@ -221,6 +221,8 @@ async def test_aus_der_yaml_geloescht_schliesst_offene_instanz(build_engine, not
 
     engine.config = make_config()  # Eintrag aus der Konfiguration entfernt
     clock.advance(hours=2)
+    assert (await engine.tick()).removed == [], "erst einmal abwarten"
+    clock.advance(minutes=10)
     tick = await engine.tick()
 
     assert len(tick.removed) == 1
@@ -377,3 +379,25 @@ async def test_neustart_mit_bestehendem_zustand_erinnert_nicht_erneut(
     await neu.tick()
     assert notifier.sent == []
     assert store.counts_by_status() == before
+
+
+async def test_kurz_fehlender_eintrag_bleibt_offen(build_engine, notifier, store):
+    """Beim Umzug in eine andere Datei fehlt der Eintrag für ein paar Durchläufe."""
+    config = make_config(weekly())
+    engine, clock = build_engine(config, FRIDAY_1759)
+    await engine.tick()
+    clock.advance(minutes=2)
+    await engine.tick()
+
+    for _ in range(3):  # mehrfach, damit sich die Fehlzeiten nicht aufaddieren
+        engine.config = make_config()
+        await engine.tick()
+        clock.advance(minutes=9)
+        await engine.tick()
+        engine.config = config
+        await engine.tick()
+
+    assert len(store.open_occurrences()) == 1
+    clock.advance(hours=1)
+    await engine.tick()
+    assert len(notifier.sent) == 2, "und es wird weiter nachgehakt"

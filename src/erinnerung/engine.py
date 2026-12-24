@@ -21,6 +21,10 @@ from .store import ACKED, EXPIRED, OPEN, REMOVED, SKIPPED, Occurrence, Store
 log = logging.getLogger(__name__)
 
 
+# So lange darf ein Eintrag fehlen, ohne dass seine offene Instanz geschlossen wird.
+# Wer ihn von einer Datei in eine andere verschiebt, speichert zweimal.
+MISSING_GRACE = timedelta(minutes=10)
+
 LAST_TICK = "last_tick_at"
 HEARTBEAT = "heartbeat_at"
 
@@ -89,6 +93,9 @@ class Engine:
         # Beim Start war die YAML nicht lesbar: ohne Definitionen weder erinnern noch
         # offene Instanzen für gelöscht halten.
         self.paused = False
+        # Seit wann zu einer offenen Instanz der Eintrag fehlt. Nur im Speicher: nach
+        # einem Neustart beginnt die Karenzzeit von vorn.
+        self._missing_since: dict[str, datetime] = {}
 
     # -- Takt --------------------------------------------------------------
 
@@ -198,6 +205,9 @@ class Engine:
 
             if reminder is None:
                 # Aus der YAML gelöscht: dann will man auch nicht mehr erinnert werden.
+                missing_since = self._missing_since.setdefault(occurrence.reminder_id, now)
+                if now - missing_since < MISSING_GRACE:
+                    continue
                 self.store.resolve(occurrence.id, REMOVED, now)
                 await self.notifier.withdraw(occurrence)
                 result.removed.append(occurrence)
@@ -206,6 +216,7 @@ class Engine:
                     occurrence.reminder_id,
                 )
                 continue
+            self._missing_since.pop(occurrence.reminder_id, None)
 
             if occurrence.due_at > now:
                 continue
