@@ -25,6 +25,8 @@ SETTINGS_FILE = "settings.yaml"
 ARCHIVE_DIR = "archive"
 # Hier landet, was per /neu aus dem Chat kommt — eine ganz normale Datei.
 INBOX_FILE = "inbox.yaml"
+# So benennt Syncthing Konfliktkopien: 'termine.sync-conflict-20260807-120000-ABCDEFG.yaml'.
+SYNC_CONFLICT = ".sync-conflict-"
 DEFAULT_TIMEZONE = "Europe/Berlin"
 
 # Schlummern bis zum nächsten Morgen — keine Dauer, sondern ein Zeitpunkt.
@@ -186,13 +188,22 @@ def load_settings(config_dir: Path) -> Settings:
         raise ConfigError(f"{SETTINGS_FILE}: {exc}") from exc
 
 
-def reminder_files(config_dir: Path) -> list[Path]:
-    """Alle Erinnerungs-Dateien im Ordner — ohne settings.yaml, ohne Archiv."""
+def _yaml_files(config_dir: Path) -> list[Path]:
     return sorted(
         path
         for path in config_dir.iterdir()
         if path.is_file() and path.suffix in {".yaml", ".yml"} and path.name != SETTINGS_FILE
     )
+
+
+def reminder_files(config_dir: Path) -> list[Path]:
+    """Alle Erinnerungs-Dateien im Ordner — ohne settings.yaml, Archiv und Konfliktkopien."""
+    return [path for path in _yaml_files(config_dir) if SYNC_CONFLICT not in path.name]
+
+
+def conflict_files(config_dir: Path) -> list[Path]:
+    """Konfliktkopien von Syncthing: gleiche ids wie im Original, also nicht mitladen."""
+    return [path for path in _yaml_files(config_dir) if SYNC_CONFLICT in path.name]
 
 
 def load_config(config_dir: Path) -> LoadedConfig:

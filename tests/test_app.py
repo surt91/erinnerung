@@ -107,6 +107,16 @@ async def test_start_mit_kaputter_yaml_wartet_auf_korrektur(tmp_path):
     service.store.close()
 
 
+async def test_syncthing_konfliktkopie_wird_gemeldet_statt_geladen(service, tmp_path):
+    (tmp_path / "a.yaml").write_text(HEIL, encoding="utf-8")
+    kopie = "a.sync-conflict-20260807-120000-ABCDEFG.yaml"
+    (tmp_path / kopie).write_text(HEIL, encoding="utf-8")
+
+    message = service.reload()
+    assert "1 Erinnerungen" in message
+    assert kopie in message
+
+
 async def test_fehlender_ordner_bleibt_ein_startfehler(tmp_path):
     with pytest.raises(ConfigError):
         Service(config_dir=tmp_path / "x", db_path=tmp_path / "s.db", token=TOKEN, chat_id=1)

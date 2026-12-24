@@ -15,7 +15,7 @@ from watchfiles import awatch
 
 from .archive import YamlArchiver
 from .bot import BotHandlers, TelegramNotifier
-from .config import ConfigError, LoadedConfig, load_config, load_settings
+from .config import ConfigError, LoadedConfig, conflict_files, load_config, load_settings
 from .engine import Engine, TickResult
 from .store import Store
 
@@ -113,7 +113,12 @@ class Service:
         self.engine.config = config
         self.engine.paused = False
         self._last_config_error = None
-        return f"♻️ Konfiguration neu geladen — {len(config.reminders)} Erinnerungen."
+        message = f"♻️ Konfiguration neu geladen — {len(config.reminders)} Erinnerungen."
+        conflicts = conflict_files(self.config_dir)
+        if conflicts:
+            names = "\n".join(html.escape(path.name, quote=False) for path in conflicts)
+            message += f"\n⚠️ Konfliktkopien von Syncthing, nicht mitgeladen:\n<pre>{names}</pre>"
+        return message
 
     # -- Fehler ------------------------------------------------------------
 
