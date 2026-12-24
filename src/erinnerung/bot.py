@@ -13,7 +13,8 @@ import re
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from ruamel.yaml.error import YAMLError as RuamelYAMLError
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 from telegram.constants import ParseMode
 from telegram.error import (
     BadRequest,
@@ -24,6 +25,7 @@ from telegram.error import (
     TimedOut,
 )
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes
+from yaml import YAMLError
 
 from . import compose
 from . import format as fmt
@@ -296,12 +298,12 @@ class BotHandlers:
             return
 
         service = self._engine_holder
-        service.expect_own_write()
         try:
             compose.write(draft, service.config_dir, now=now)
-        except OSError as exc:
+        except (OSError, YAMLError, RuamelYAMLError) as exc:
             await reply(message, f"⚠️ Schreiben nach {INBOX_FILE} ging schief: {exc}")
             return
+        service.expect_own_write()
 
         notice = service.reload()
         if draft.reminder.id not in self.engine.config.reminders:
@@ -430,7 +432,9 @@ class BotHandlers:
         now = self.engine.clock()
         upcoming: list[tuple[datetime | None, str]] = []
         for reminder in config.reminders.values():
-            moment = next_occurrence(reminder.schedule, config.tzinfo, now)
+            # Gesucht ist der nächste Termin, dessen Vorlauf noch nicht begonnen hat.
+            after = now + reminder.lead_delta
+            moment = next_occurrence(reminder.schedule, config.tzinfo, after)
             if moment is not None:
                 moment -= reminder.lead_delta
             upcoming.append((moment, reminder.title))
@@ -521,6 +525,8 @@ class BotHandlers:
 
     async def _append_note(self, query, note: str, keep_buttons: bool = True) -> None:
         """Die Nachricht als quittiert markieren, statt sie zu löschen — als Beleg im Chat."""
+        if not isinstance(query.message, Message):
+            return  # über 48 h alt, Telegram liefert den Text nicht mehr mit
         text = f"{query.message.text_html}\n<i>{_escape(note)}</i>"
         await call(
             lambda: query.edit_message_text(

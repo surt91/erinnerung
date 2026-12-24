@@ -5,6 +5,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from telegram import Chat, InaccessibleMessage
 from telegram.error import BadRequest, RetryAfter, TimedOut
 
 from erinnerung import bot as bot_module
@@ -346,3 +347,53 @@ async def test_nach_gescheiterter_zustellung_kommt_sie_im_naechsten_durchlauf(wi
     await wired.engine.tick()
     assert len(flaky.sent) == 1, "nicht erst nach dem Nag-Intervall"
     assert "2. Erinnerung" not in flaky.sent[0].text, "die erste kam ja nie an"
+
+
+async def test_plan_zeigt_bei_laufendem_vorlauf_den_naechsten_termin(wired):
+    wired.engine.config = make_config(
+        Reminder(
+            id="geschenk",
+            title="Geschenk besorgen",
+            schedule=Schedule(every="year", date="10-12", at="09:00"),
+            lead="3d",
+        )
+    )
+    wired.clock.set(local(2026, 10, 10, 12))  # Erinnerung kam gestern, Termin ist übermorgen
+    update, message = command("/plan")
+    await BotHandlers(wired.holder, CHAT_ID).plan(update, None)
+
+    assert "vor " not in message.replies[-1]
+    assert "09.10.2027 um 09:00" in message.replies[-1]
+
+
+async def test_knopf_an_uralter_nachricht_wirkt_ohne_fehler(wired):
+    await wired.engine.tick()
+    wired.clock.advance(minutes=2)
+    result = await wired.engine.tick()
+    answers: list[str | None] = []
+
+    async def merken(text=None) -> None:
+        answers.append(text)
+
+    chat = Chat(id=CHAT_ID, type="private")
+    query = SimpleNamespace(
+        data=f"done:{result.created[0].id}",
+        message=InaccessibleMessage(chat=chat, message_id=1),
+        answer=merken,
+    )
+    update = SimpleNamespace(effective_chat=chat, callback_query=query)
+    await BotHandlers(wired.holder, CHAT_ID).on_button(update, None)
+
+    assert answers == ["✅ erledigt"]
+    assert wired.engine.store.open_occurrences() == []
+
+
+async def test_neu_bei_kaputter_inbox_sagt_bescheid(neu):
+    kaputt = "reminders:\n  # angelegt\n[]\n"
+    (neu.config_dir / INBOX_FILE).write_text(kaputt, encoding="utf-8")
+    update, message = command("/neu täglich 19:00 Pflanzen gießen")
+    await neu.handlers.new(update, None)
+
+    assert "ging schief" in message.replies[-1]
+    assert neu.service.own_writes == 0, "die nächste Reload-Meldung gehört dem Nutzer"
+    assert (neu.config_dir / INBOX_FILE).read_text(encoding="utf-8") == kaputt
