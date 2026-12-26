@@ -40,7 +40,9 @@ def product(*variants: tuple[int, str, int, bool]) -> dict:
     return {"title": "Filament", "variants": [dict(zip(keys, v, strict=True)) for v in variants]}
 
 
-def json_response(data: object, status: int = 200, headers: dict[str, str] | None = None) -> Response:
+def json_response(
+    data: object, status: int = 200, headers: dict[str, str] | None = None
+) -> Response:
     return Response(status, json.dumps(data).encode("utf-8"), headers or {})
 
 
