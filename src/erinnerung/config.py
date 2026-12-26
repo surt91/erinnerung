@@ -7,6 +7,7 @@ oder geschlummert ist, steht in der Datenbank (siehe :mod:`erinnerung.store`).
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import time, timedelta
 from pathlib import Path
@@ -14,10 +15,19 @@ from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from .duration import parse_duration
 from .schedule import Schedule, ScheduleError
+from .sources import Source, When
 
 Duration = Annotated[timedelta, BeforeValidator(parse_duration)]
 
@@ -28,6 +38,8 @@ INBOX_FILE = "inbox.yaml"
 # So benennt Syncthing Konfliktkopien: 'termine.sync-conflict-20260807-120000-ABCDEFG.yaml'.
 SYNC_CONFLICT = ".sync-conflict-"
 DEFAULT_TIMEZONE = "Europe/Berlin"
+# Häufiger fragt der Bot fremde Server nicht ab.
+MIN_WATCH_INTERVAL = timedelta(minutes=5)
 
 # Schlummern bis zum nächsten Morgen — keine Dauer, sondern ein Zeitpunkt.
 TOMORROW_ALIASES = {"tomorrow", "morgen"}
@@ -107,18 +119,15 @@ class Settings(BaseModel):
             return ZoneInfo(DEFAULT_TIMEZONE)
 
 
-class Reminder(BaseModel):
+class Entry(BaseModel):
+    """Was Erinnerungen und Beobachtungen gemeinsam haben: alles rund ums Melden."""
+
     model_config = ConfigDict(extra="forbid")
 
     id: str
     title: str
     text: str | None = None
-    schedule: Schedule
     nag: NagConfig | None = None
-    lead: Duration | None = None
-    # Was passiert, wenn erneut fällig wird, was noch offen ist:
-    # 'replace' lässt nur die neueste Instanz offen, 'stack' sammelt sie.
-    on_overlap: Literal["replace", "stack"] = "replace"
     respect_quiet_hours: bool = True
 
     @field_validator("id")
@@ -132,22 +141,62 @@ class Reminder(BaseModel):
     def nag_interval(self, settings: Settings) -> timedelta:
         return self.nag.interval if self.nag else settings.nag.interval
 
+
+class Reminder(Entry):
+    """Meldet sich nach Zeitplan."""
+
+    schedule: Schedule
+    lead: Duration | None = None
+    # Was passiert, wenn erneut fällig wird, was noch offen ist:
+    # 'replace' lässt nur die neueste Instanz offen, 'stack' sammelt sie.
+    on_overlap: Literal["replace", "stack"] = "replace"
+
     @property
     def lead_delta(self) -> timedelta:
         return self.lead or timedelta(0)
 
 
+class Watch(Entry):
+    """Meldet sich, sobald eine Bedingung zutrifft (siehe :mod:`erinnerung.watcher`)."""
+
+    interval: Duration = timedelta(hours=3)
+    source: Source
+    when: When
+
+    @field_validator("interval")
+    @classmethod
+    def _polite_interval(cls, value: timedelta) -> timedelta:
+        if value < MIN_WATCH_INTERVAL:
+            raise ValueError("interval muss mindestens 5m sein")
+        return value
+
+    @model_validator(mode="after")
+    def _condition_fits_source(self) -> Watch:
+        unknown = sorted(self.when.used - self.source.conditions)
+        if unknown:
+            raise ValueError(
+                f"when: {', '.join(unknown)} gibt es bei der Quelle '{self.source.type}' nicht, "
+                f"möglich sind {', '.join(sorted(self.source.conditions))}"
+            )
+        return self
+
+
 @dataclass
 class LoadedConfig:
-    """Eine eingelesene Konfiguration samt Herkunft jeder Erinnerung."""
+    """Eine eingelesene Konfiguration samt Herkunft jedes Eintrags."""
 
     settings: Settings = field(default_factory=Settings)
     reminders: dict[str, Reminder] = field(default_factory=dict)
+    watches: dict[str, Watch] = field(default_factory=dict)
     sources: dict[str, Path] = field(default_factory=dict)
 
     @property
     def tzinfo(self) -> ZoneInfo:
         return self.settings.tzinfo
+
+    def entry(self, entry_id: str) -> Entry | None:
+        """Erinnerung oder Beobachtung — die ids sind über beide hinweg eindeutig."""
+        return self.reminders.get(entry_id) or self.watches.get(entry_id)
 
 
 def _shorten(message: str) -> str:
@@ -223,33 +272,46 @@ def load_config(config_dir: Path) -> LoadedConfig:
         raw = _read_yaml(path)
         if raw is None:
             continue
-        if not isinstance(raw, dict) or "reminders" not in raw:
+        if not isinstance(raw, dict) or not ("reminders" in raw or "watches" in raw):
             raise ConfigError(
-                f"{path.name}: erwartet wird ein Schlüssel 'reminders' mit einer Liste darunter"
+                f"{path.name}: erwartet wird ein Schlüssel 'reminders' oder 'watches' "
+                "mit einer Liste darunter"
             )
-        entries = raw["reminders"]
-        if not isinstance(entries, list):
-            raise ConfigError(f"{path.name}: 'reminders' muss eine Liste sein")
-
-        for index, entry in enumerate(entries, start=1):
-            if not isinstance(entry, dict):
-                raise ConfigError(f"{path.name}: Eintrag {index} ist keine Zuordnung")
-            where = f"{path.name}, Eintrag {index}" + (
-                f" ({entry['id']})" if isinstance(entry.get("id"), str) else ""
-            )
-            try:
-                reminder = Reminder.model_validate(entry)
-            except ValidationError as exc:
-                raise ConfigError(_format_validation_error(exc, where)) from exc
-            except (ScheduleError, ValueError) as exc:
-                raise ConfigError(f"{where}: {exc}") from exc
-
-            if reminder.id in config.reminders:
-                first = config.sources[reminder.id].name
-                raise ConfigError(
-                    f"Die id '{reminder.id}' kommt doppelt vor: in {first} und in {path.name}"
-                )
+        for reminder in _read_entries(config, path, raw, "reminders", Reminder):
             config.reminders[reminder.id] = reminder
-            config.sources[reminder.id] = path
+        for watch in _read_entries(config, path, raw, "watches", Watch):
+            config.watches[watch.id] = watch
 
     return config
+
+
+def _read_entries[E: Entry](
+    config: LoadedConfig, path: Path, raw: dict, key: str, model: type[E]
+) -> Iterator[E]:
+    """Eine der Listen einer Datei prüfen und dabei die Herkunft jedes Eintrags festhalten."""
+    if key not in raw:
+        return
+    entries = raw[key]
+    if not isinstance(entries, list):
+        raise ConfigError(f"{path.name}: '{key}' muss eine Liste sein")
+
+    for index, raw_entry in enumerate(entries, start=1):
+        if not isinstance(raw_entry, dict):
+            raise ConfigError(f"{path.name}: Eintrag {index} ist keine Zuordnung")
+        where = f"{path.name}, Eintrag {index}" + (
+            f" ({raw_entry['id']})" if isinstance(raw_entry.get("id"), str) else ""
+        )
+        try:
+            entry = model.model_validate(raw_entry)
+        except ValidationError as exc:
+            raise ConfigError(_format_validation_error(exc, where)) from exc
+        except (ScheduleError, ValueError) as exc:
+            raise ConfigError(f"{where}: {exc}") from exc
+
+        if entry.id in config.sources:
+            first = config.sources[entry.id].name
+            raise ConfigError(
+                f"Die id '{entry.id}' kommt doppelt vor: in {first} und in {path.name}"
+            )
+        config.sources[entry.id] = path
+        yield entry

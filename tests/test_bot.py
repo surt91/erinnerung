@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -12,10 +13,10 @@ from telegram.ext import ApplicationBuilder
 
 from erinnerung import bot as bot_module
 from erinnerung.bot import BotHandlers, TelegramNotifier
-from erinnerung.config import INBOX_FILE, Reminder, load_config
+from erinnerung.config import INBOX_FILE, Reminder, Watch, load_config
 from erinnerung.engine import Engine
 from erinnerung.schedule import Schedule
-from erinnerung.store import Store
+from erinnerung.store import Store, WatchState
 
 from .conftest import FakeClock, local, make_config
 
@@ -221,6 +222,22 @@ async def test_neu_meldet_den_eigenen_schreibvorgang_an(neu):
     assert neu.service.own_writes == 1, "der Dateiwatch soll deswegen nicht meckern"
 
 
+async def test_neu_weicht_auch_der_id_einer_beobachtung_aus(neu):
+    update, _ = command("/neu täglich 19:00 Pflanzen gießen")
+    await neu.handlers.new(update, None)
+    (vergeben,) = neu.service.config.reminders
+    (neu.config_dir / INBOX_FILE).unlink()
+    (neu.config_dir / "w.yaml").write_text(
+        f"watches: [{{id: {vergeben}, title: t, when: {{available: true}}, "
+        "source: {type: shopify, url: 'https://shop.example/products/a'}}]",
+        encoding="utf-8",
+    )
+
+    await neu.handlers.new(update, None)
+    config = load_config(neu.config_dir)
+    assert len(config.reminders) == len(config.watches) == 1
+
+
 async def test_neu_ohne_verstaendliche_zeitangabe_erklaert_sich(neu):
     update, message = command("/neu Irgendwann mal aufräumen")
     await neu.handlers.new(update, None)
@@ -257,7 +274,16 @@ async def test_handler_lassen_sich_registrieren():
     commands = {
         command for handler in handlers for command in getattr(handler, "commands", None) or []
     }
-    assert {"neu", "offen", "erledigt", "snooze", "plan", "status", "reload"} <= commands
+    assert {
+        "neu",
+        "offen",
+        "erledigt",
+        "snooze",
+        "plan",
+        "beobachtet",
+        "status",
+        "reload",
+    } <= commands
 
 
 # -- Fehlerhandling ---------------------------------------------------------
@@ -536,3 +562,50 @@ async def test_ueberlange_beschreibung_wird_gekuerzt_zugestellt(wired):
     wired.clock.advance(minutes=2)
     await wired.engine.tick()
     assert len(wired.bot.sent[-1].text) <= 4096
+
+
+# -- Beobachtungen ----------------------------------------------------------
+
+
+@pytest.fixture
+def beobachtet(wired):
+    watch = Watch(
+        id="filament",
+        title="Filament <verfügbar>",
+        source={"type": "shopify", "url": "https://shop.example/products/a?x=1", "variant": 7},
+        when={"available": True},
+    )
+    wired.engine.config.watches[watch.id] = watch
+    return watch
+
+
+async def test_beobachtung_nennt_messwert_und_link(wired, beobachtet):
+    await wired.engine.raise_watch(beobachtet, "Rot & Blau · 42,99", fresh=True)
+    await wired.engine.tick()
+
+    text = wired.bot.sent[0].text
+    assert "Filament &lt;verfügbar&gt;" in text
+    assert "Rot &amp; Blau · 42,99" in text
+    assert "https://shop.example/products/a?variant=7" in text
+    assert "gemeldet 17:59" in text
+
+
+async def test_beobachtet_zeigt_den_letzten_stand(wired, beobachtet):
+    handlers = BotHandlers(wired.holder, CHAT_ID)
+
+    async def antwort() -> str:
+        update, message = command("/beobachtet")
+        await handlers.watches(update, None)
+        return message.replies[-1]
+
+    assert "noch nicht geprüft" in await antwort()
+
+    stand = WatchState("filament", "", checked_at=wired.clock.moment, note="42,99 · ausverkauft")
+    wired.engine.store.save_watch(stand)
+    assert "42,99 · ausverkauft (Fr, 07.08.2026 um 17:59)" in await antwort()
+
+    wired.engine.store.save_watch(replace(stand, failures=1, note="HTTP 404"))
+    assert "⚠️ HTTP 404" in await antwort()
+
+    wired.engine.config.watches.clear()
+    assert "keine Beobachtung" in await antwort()

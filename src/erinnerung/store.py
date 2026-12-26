@@ -20,8 +20,9 @@ SKIPPED = "skipped"
 SUPERSEDED = "superseded"  # erneut fällig geworden, alte Instanz weicht
 EXPIRED = "expired"  # während einer Downtime durchgerutscht
 REMOVED = "removed"  # aus der YAML gelöscht
+GONE = "gone"  # was eine Beobachtung gemeldet hat, trifft nicht mehr zu
 
-RESOLVED_STATES = (ACKED, SKIPPED, SUPERSEDED, EXPIRED, REMOVED)
+RESOLVED_STATES = (ACKED, SKIPPED, SUPERSEDED, EXPIRED, REMOVED, GONE)
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS occurrences (
@@ -37,12 +38,23 @@ CREATE TABLE IF NOT EXISTS occurrences (
     nag_count     INTEGER NOT NULL DEFAULT 0,
     snoozed_until TEXT,
     message_id    INTEGER,
+    detail        TEXT,
     UNIQUE(reminder_id, event_at)
 );
 CREATE INDEX IF NOT EXISTS occurrences_status_due ON occurrences(status, due_at);
 CREATE TABLE IF NOT EXISTS meta (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS watches (
+    watch_id   TEXT    PRIMARY KEY,
+    source     TEXT    NOT NULL,
+    met        INTEGER NOT NULL,
+    checked_at TEXT,
+    retry_at   TEXT,
+    failures   INTEGER NOT NULL,
+    reported   INTEGER NOT NULL,
+    note       TEXT    NOT NULL
 );
 """
 
@@ -83,6 +95,7 @@ class Occurrence:
     nag_count: int = 0
     snoozed_until: datetime | None = None
     message_id: int | None = None
+    detail: str | None = None  # was eine Beobachtung gerade sieht, z.B. der Preis
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> Occurrence:
@@ -99,11 +112,26 @@ class Occurrence:
             nag_count=row["nag_count"],
             snoozed_until=_parse(row["snoozed_until"]),
             message_id=row["message_id"],
+            detail=row["detail"],
         )
 
     @property
     def has_lead(self) -> bool:
         return self.event_at != self.due_at
+
+
+@dataclass(frozen=True)
+class WatchState:
+    """Was von einer Beobachtung zwischen zwei Abfragen übrig bleibt."""
+
+    watch_id: str
+    source: str  # wonach gefragt wurde — ändert sich das, beginnt alles von vorn
+    met: bool = False
+    checked_at: datetime | None = None
+    retry_at: datetime | None = None  # nur nach einem Fehler gesetzt
+    failures: int = 0
+    reported: bool = False
+    note: str = ""  # letzter Messwert oder letzter Fehler
 
 
 class Store:
@@ -116,7 +144,19 @@ class Store:
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA foreign_keys=ON")
         self._db.executescript(_SCHEMA)
+        self._migrate()
         self._db.commit()
+
+    def _migrate(self) -> None:
+        """Spalten nachrüsten, die eine ältere Datenbank noch nicht hat."""
+        columns = {row["name"] for row in self._db.execute("PRAGMA table_info(occurrences)")}
+        if "detail" not in columns:
+            try:
+                self._db.execute("ALTER TABLE occurrences ADD COLUMN detail TEXT")
+            except sqlite3.OperationalError as exc:
+                # Der Healthcheck öffnet dieselbe Datei und war schneller.
+                if "duplicate column" not in str(exc):
+                    raise
 
     def close(self) -> None:
         self._db.close()
@@ -152,14 +192,24 @@ class Store:
         due_at: datetime,
         status: str,
         now: datetime,
+        detail: str | None = None,
     ) -> Occurrence | None:
         """Legt eine Fälligkeit an. ``None``, wenn es sie schon gibt."""
         resolved = now if status in RESOLVED_STATES else None
         cursor = self._db.execute(
             "INSERT OR IGNORE INTO occurrences"
-            "(reminder_id, event_at, due_at, status, title, created_at, resolved_at) "
-            "VALUES(?, ?, ?, ?, ?, ?, ?)",
-            (reminder_id, _iso(event_at), _iso(due_at), status, title, _iso(now), _iso(resolved)),
+            "(reminder_id, event_at, due_at, status, title, created_at, resolved_at, detail) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                reminder_id,
+                _iso(event_at),
+                _iso(due_at),
+                status,
+                title,
+                _iso(now),
+                _iso(resolved),
+                detail,
+            ),
         )
         self._db.commit()
         if cursor.rowcount == 0 or cursor.lastrowid is None:
@@ -217,6 +267,10 @@ class Store:
         )
         self._db.commit()
 
+    def set_detail(self, occurrence_id: int, detail: str) -> None:
+        self._db.execute("UPDATE occurrences SET detail = ? WHERE id = ?", (detail, occurrence_id))
+        self._db.commit()
+
     def forget_message(self, occurrence_id: int) -> None:
         self._db.execute("UPDATE occurrences SET message_id = NULL WHERE id = ?", (occurrence_id,))
         self._db.commit()
@@ -239,3 +293,45 @@ class Store:
             "SELECT COUNT(*) AS n FROM occurrences WHERE reminder_id = ?", (reminder_id,)
         ).fetchone()
         return row["n"] > 0
+
+    # -- Beobachtungen -----------------------------------------------------
+
+    def watch_ids(self) -> list[str]:
+        return [row["watch_id"] for row in self._db.execute("SELECT watch_id FROM watches")]
+
+    def watch_state(self, watch_id: str) -> WatchState | None:
+        row = self._db.execute("SELECT * FROM watches WHERE watch_id = ?", (watch_id,)).fetchone()
+        if row is None:
+            return None
+        return WatchState(
+            watch_id=row["watch_id"],
+            source=row["source"],
+            met=bool(row["met"]),
+            checked_at=_parse(row["checked_at"]),
+            retry_at=_parse(row["retry_at"]),
+            failures=row["failures"],
+            reported=bool(row["reported"]),
+            note=row["note"],
+        )
+
+    def save_watch(self, state: WatchState) -> None:
+        self._db.execute(
+            "INSERT OR REPLACE INTO watches"
+            "(watch_id, source, met, checked_at, retry_at, failures, reported, note) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                state.watch_id,
+                state.source,
+                state.met,
+                _iso(state.checked_at),
+                _iso(state.retry_at),
+                state.failures,
+                state.reported,
+                state.note,
+            ),
+        )
+        self._db.commit()
+
+    def forget_watch(self, watch_id: str) -> None:
+        self._db.execute("DELETE FROM watches WHERE watch_id = ?", (watch_id,))
+        self._db.commit()

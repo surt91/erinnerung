@@ -86,7 +86,7 @@ CREATE TABLE occurrences (
   reminder_id   TEXT    NOT NULL,        -- aus der YAML
   event_at      TEXT    NOT NULL,        -- der Termin selbst, ISO 8601, UTC
   due_at        TEXT    NOT NULL,        -- wann erinnert wird: event_at minus lead
-  status        TEXT    NOT NULL,        -- open|acked|skipped|superseded|expired|removed
+  status        TEXT    NOT NULL,        -- open|acked|skipped|superseded|expired|removed|gone
   title         TEXT    NOT NULL,
   created_at    TEXT    NOT NULL,
   resolved_at   TEXT,
@@ -94,6 +94,7 @@ CREATE TABLE occurrences (
   nag_count     INTEGER NOT NULL DEFAULT 0,
   snoozed_until TEXT,
   message_id    INTEGER,                 -- zum Löschen beim Nachhaken
+  detail        TEXT,                    -- was eine Beobachtung gerade sieht
   UNIQUE(reminder_id, event_at)          -- macht den Tick idempotent
 );
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);  -- u.a. last_tick_at
@@ -148,6 +149,19 @@ das Anlegen vom Handy, ohne dass die YAML ihren Rang als einzige Wahrheit verlie
 **Phase 6 — Abschluss**
 `README.md` (BotFather-Setup, Config-Referenz, Betrieb), strukturiertes Logging,
 Healthcheck in Compose, `restart: unless-stopped`.
+
+## Beobachtungen
+
+Nachträglich dazugekommen: `watches` melden sich nicht nach Zeitplan, sondern wenn eine
+abgefragte Quelle eine Bedingung erfüllt.
+
+- **Eigener Task neben dem Tick**, damit eine lahme Webseite keine Erinnerung aufhält.
+- **Gemeldet wird der Wechsel.** Er erzeugt eine normale `occurrence`; Nachhaken, Schlummern
+  und Nachtruhe gibt es dadurch geschenkt. Trifft die Bedingung nicht mehr zu, wird eine
+  offene Instanz als `gone` geschlossen.
+- **Tabelle `watches`** merkt sich je Beobachtung letzten Stand, Fehlversuche und den
+  nächsten Versuch. Ein Neustart fragt also nicht alles neu ab.
+- **Keine Tarnung.** Der Bot nennt seinen Namen und hält sich an `Retry-After`.
 
 ## Offene Punkte / Annahmen
 

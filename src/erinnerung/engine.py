@@ -7,16 +7,17 @@ Erinnerungen — und braucht deshalb keinen Scheduler, der sich Dinge merkt.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, time, timedelta
 from typing import Protocol
 from zoneinfo import ZoneInfo
 
-from .config import TOMORROW_ALIASES, LoadedConfig, Reminder
+from .config import TOMORROW_ALIASES, Entry, LoadedConfig, Reminder, Watch
 from .duration import parse_duration
 from .schedule import next_occurrence, occurrences_between
-from .store import ACKED, EXPIRED, OPEN, REMOVED, SKIPPED, Occurrence, Store
+from .store import ACKED, EXPIRED, GONE, OPEN, REMOVED, SKIPPED, Occurrence, Store
 
 log = logging.getLogger(__name__)
 
@@ -39,7 +40,7 @@ def utcnow() -> datetime:
 class Notifier(Protocol):
     """Zustellung nach draußen. Die Engine kennt Telegram nicht."""
 
-    async def send(self, occurrence: Occurrence, reminder: Reminder | None) -> int | None:
+    async def send(self, occurrence: Occurrence, reminder: Entry | None) -> int | None:
         """Erinnerung zustellen, vorherige Nachricht dabei aufräumen. Gibt die message_id zurück."""
 
     async def withdraw(self, occurrence: Occurrence) -> None:
@@ -102,10 +103,17 @@ class Engine:
         # Seit wann zu einer offenen Instanz der Eintrag fehlt. Nur im Speicher: nach
         # einem Neustart beginnt die Karenzzeit von vorn.
         self._missing_since: dict[str, datetime] = {}
+        # Beobachtungen melden sich neben dem Takt. Ohne Sperre könnte eine Meldung
+        # zurückgezogen werden, während der Takt sie gerade verschickt.
+        self._lock = asyncio.Lock()
 
     # -- Takt --------------------------------------------------------------
 
     async def tick(self) -> TickResult:
+        async with self._lock:
+            return await self._tick()
+
+    async def _tick(self) -> TickResult:
         now = self.clock()
         result = TickResult()
 
@@ -205,15 +213,14 @@ class Engine:
 
     async def _nag(self, now: datetime, result: TickResult) -> None:
         settings = self.config.settings
-        local_now = now.astimezone(self.config.tzinfo).time()
-        quiet_now = bool(settings.quiet_hours and settings.quiet_hours.contains(local_now))
+        quiet_now = self.quiet_at(now)
         result.quiet = quiet_now
 
         # Wieder da? Dann beginnt die Karenzzeit beim nächsten Fehlen von vorn.
         self._missing_since = {
             reminder_id: since
             for reminder_id, since in self._missing_since.items()
-            if reminder_id not in self.config.reminders
+            if self.config.entry(reminder_id) is None
         }
 
         for listed in self.store.open_occurrences():
@@ -222,7 +229,7 @@ class Engine:
             occurrence = self.store.get(listed.id)
             if occurrence is None or occurrence.status != OPEN:
                 continue
-            reminder = self.config.reminders.get(occurrence.reminder_id)
+            reminder = self.config.entry(occurrence.reminder_id)
 
             if reminder is None:
                 # Aus der YAML gelöscht: dann will man auch nicht mehr erinnert werden.
@@ -260,6 +267,38 @@ class Engine:
                 continue  # nicht angekommen, zählt nicht — nächster Durchlauf, neuer Anlauf
             self.store.record_nag(occurrence.id, now, message_id)
             result.notified.append(occurrence)
+
+    # -- Beobachtungen -----------------------------------------------------
+
+    async def raise_watch(self, watch: Watch, detail: str, *, fresh: bool) -> None:
+        """Eine Bedingung trifft zu. Zugestellt wird im nächsten Durchlauf.
+
+        ``fresh`` heißt, dass sie eben noch nicht zutraf. Sonst bleibt es bei der
+        Instanz, die es schon gibt; ist die quittiert, passiert nichts.
+        """
+        async with self._lock:
+            occurrences = self.store.open_for_reminder(watch.id)
+            for occurrence in occurrences:
+                self.store.set_detail(occurrence.id, detail)
+            if occurrences or not fresh:
+                return
+            now = self.clock()
+            self.store.add_occurrence(
+                reminder_id=watch.id,
+                title=watch.title,
+                event_at=now,
+                due_at=now,
+                status=OPEN,
+                now=now,
+                detail=detail,
+            )
+
+    async def clear_watch(self, watch: Watch) -> None:
+        """Trifft nicht mehr zu: eine offene Meldung wäre jetzt falsch, also weg damit."""
+        async with self._lock:
+            for occurrence in self.store.open_for_reminder(watch.id):
+                self.store.resolve(occurrence.id, GONE, self.clock())
+                await self.notifier.withdraw(occurrence)
 
     # -- Reaktionen aus dem Chat -------------------------------------------
 
@@ -304,6 +343,10 @@ class Engine:
         return (updated, until) if updated else None
 
     # -- Auskunft -----------------------------------------------------------
+
+    def quiet_at(self, moment: datetime) -> bool:
+        quiet = self.config.settings.quiet_hours
+        return bool(quiet and quiet.contains(self.local(moment).time()))
 
     def local(self, moment: datetime) -> datetime:
         return moment.astimezone(self.config.tzinfo)

@@ -18,6 +18,7 @@ from .bot import BotHandlers, TelegramNotifier
 from .config import ConfigError, LoadedConfig, conflict_files, load_config, load_settings
 from .engine import Engine, TickResult
 from .store import Store
+from .watcher import Watcher
 
 log = logging.getLogger(__name__)
 
@@ -49,6 +50,7 @@ class Service:
         self.notifier = TelegramNotifier(self.application, chat_id, self)
         self.engine = Engine(self.store, self.config, self.notifier, archiver=YamlArchiver(self))
         self.engine.paused = self._last_config_error is not None
+        self.watcher = Watcher(self.engine, lambda text: self.notifier.notify(text))
         BotHandlers(self, chat_id).register(self.application)
         self.application.add_error_handler(self._on_error)
 
@@ -58,8 +60,9 @@ class Service:
 
     def run(self) -> None:
         log.info(
-            "Erinnerung startet: %d Erinnerungen aus %s, Zeitzone %s",
+            "Erinnerung startet: %d Erinnerungen und %d Beobachtungen aus %s, Zeitzone %s",
             len(self.config.reminders),
+            len(self.config.watches),
             self.config_dir,
             self.config.tzinfo.key,
         )
@@ -113,7 +116,10 @@ class Service:
         self.engine.config = config
         self.engine.paused = False
         self._last_config_error = None
-        message = f"♻️ Konfiguration neu geladen — {len(config.reminders)} Erinnerungen."
+        counts = f"{len(config.reminders)} Erinnerungen"
+        if config.watches:
+            counts += f", {len(config.watches)} Beobachtungen"
+        message = f"♻️ Konfiguration neu geladen — {counts}."
         conflicts = conflict_files(self.config_dir)
         if conflicts:
             names = "\n".join(html.escape(path.name, quote=False) for path in conflicts)
@@ -150,6 +156,7 @@ class Service:
         self._tasks = [
             asyncio.create_task(self._tick_loop(), name="tick"),
             asyncio.create_task(self._watch_loop(), name="watch"),
+            asyncio.create_task(self._source_loop(), name="sources"),
         ]
 
     async def _on_stop(self, application: Application) -> None:
@@ -179,6 +186,15 @@ class Service:
             else:
                 await self._report(result)
             await asyncio.sleep(interval)
+
+    async def _source_loop(self) -> None:
+        """Beobachtungen, getrennt vom Takt: eine lahme Webseite darf nichts aufhalten."""
+        while True:
+            try:
+                await self.watcher.check()
+            except Exception:
+                log.exception("Beobachtungen: Durchlauf fehlgeschlagen")
+            await asyncio.sleep(self.config.settings.tick_interval.total_seconds())
 
     async def _report(self, result: TickResult) -> None:
         """Was während einer Auszeit durchgerutscht ist, sollte man erfahren."""

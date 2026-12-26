@@ -60,3 +60,16 @@ reminders:
     title: "Termin für Reifenwechsel buchen"
     schedule:
       once: 2026-10-01 09:00
+
+# Beobachtungen fragen regelmäßig eine Quelle ab und melden sich, sobald die
+# Bedingung zutrifft. Auskommentiert, damit das Beispiel nicht ins Netz geht.
+#
+# watches:
+#   - id: filament-schwarz
+#     title: "Filament in Schwarz verfügbar"
+#     interval: 3h
+#     source:
+#       type: shopify
+#       url: https://shop.example/products/filament-5kg
+#       variant: 123456789
+#     when: { available: true, max_price: 50 }

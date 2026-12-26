@@ -29,7 +29,7 @@ from yaml import YAMLError
 
 from . import compose
 from . import format as fmt
-from .config import INBOX_FILE, TOMORROW_ALIASES, ConfigError, Reminder, load_config
+from .config import INBOX_FILE, TOMORROW_ALIASES, ConfigError, Entry, Watch, load_config
 from .duration import format_duration, parse_duration
 from .engine import HEARTBEAT, Engine, snooze_label
 from .schedule import next_occurrence
@@ -62,6 +62,7 @@ PAUSED = "⚠️ Die Konfiguration ist fehlerhaft, ich erinnere gerade an nichts
 MAX_MESSAGE = 4000  # Telegram erlaubt 4096 Zeichen
 MAX_TITLE = 200
 MAX_TEXT = 3000
+MAX_DETAIL = 300
 MAX_CHOICES = 10  # mehr Knöpfe unter einer Rückfrage sind keine Hilfe
 
 
@@ -174,7 +175,7 @@ class TelegramNotifier:
     def engine(self) -> Engine:
         return self._engine_holder.engine
 
-    async def send(self, occurrence: Occurrence, reminder: Reminder | None) -> int | None:
+    async def send(self, occurrence: Occurrence, reminder: Entry | None) -> int | None:
         # Eine bearbeitete Nachricht löst keine Benachrichtigung aus — deshalb
         # wird die alte gelöscht und eine neue geschickt. Das Handy meldet sich,
         # der Chat bleibt trotzdem übersichtlich.
@@ -216,7 +217,7 @@ class TelegramNotifier:
 
     # -- Darstellung -------------------------------------------------------
 
-    def render(self, occurrence: Occurrence, reminder: Reminder | None) -> str:
+    def render(self, occurrence: Occurrence, reminder: Entry | None) -> str:
         engine = self.engine
         now = engine.clock()
         due_local = engine.local(occurrence.due_at)
@@ -224,6 +225,10 @@ class TelegramNotifier:
         lines = [f"🔔 <b>{_title(occurrence.title)}</b>"]
         if reminder and reminder.text:
             lines.append(_escape(_clip(reminder.text, MAX_TEXT)))
+        if occurrence.detail:
+            lines.append(_escape(_clip(occurrence.detail, MAX_DETAIL)))
+        if isinstance(reminder, Watch) and reminder.source.link:
+            lines.append(_escape(_clip(reminder.source.link, MAX_DETAIL)))
 
         detail = []
         if occurrence.has_lead:
@@ -232,7 +237,8 @@ class TelegramNotifier:
                 f"Termin: {fmt.stamp(event_local)} ({fmt.relative(occurrence.event_at - now)})"
             )
         else:
-            detail.append(f"fällig seit {fmt.clock(due_local)}")
+            since = "gemeldet" if isinstance(reminder, Watch) else "fällig seit"
+            detail.append(f"{since} {fmt.clock(due_local)}")
 
         waiting = now - occurrence.due_at
         if waiting.total_seconds() >= 3600:
@@ -287,6 +293,7 @@ class BotHandlers:
             (["erledigt", "done"], self.done),
             (["snooze", "schlummern"], self.snooze),
             (["plan", "naechste"], self.plan),
+            (["beobachtet", "watches"], self.watches),
             (["status"], self.status),
             (["reload"], self.reload),
         ):
@@ -317,6 +324,7 @@ class BotHandlers:
             "/erledigt &lt;id&gt; — ohne Knopfdruck bestätigen\n"
             "/snooze &lt;id&gt; &lt;dauer&gt; — z.B. <code>/snooze muell-bio 2h</code>\n"
             "/plan — nächste Fälligkeiten aller Erinnerungen\n"
+            "/beobachtet — was ich im Auge behalte und was ich zuletzt gesehen habe\n"
             "/status — Zustand und Zeitzone\n"
             "/reload — Konfiguration neu einlesen",
             parse_mode=ParseMode.HTML,
@@ -340,7 +348,7 @@ class BotHandlers:
         try:
             # Vom Datenträger, nicht aus dem Speicher: ist irgendeine Datei kaputt, käme der
             # neue Eintrag nicht an, und ein zweiter Versuch ergäbe eine doppelte id.
-            taken = load_config(service.config_dir).reminders
+            taken = load_config(service.config_dir).sources
         except ConfigError as exc:
             await reply(
                 message,
@@ -542,6 +550,29 @@ class BotHandlers:
             lines.append(f"• <b>{_title(title)}</b> — {when}")
         await reply_lines(update.effective_message, lines)
 
+    async def watches(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if not self._allowed(update):
+            return
+        if self.engine.paused:
+            await reply(update.effective_message, PAUSED)
+            return
+        watches = self.engine.config.watches.values()
+        if not watches:
+            await reply(update.effective_message, "Es ist keine Beobachtung konfiguriert.")
+            return
+
+        lines = ["<b>Beobachtet:</b>"]
+        for watch in watches:
+            state = self.store.watch_state(watch.id)
+            if state is None or state.checked_at is None:
+                seen = "noch nicht geprüft"
+            else:
+                icon = "⚠️ " if state.failures else "✅ " if state.met else ""
+                checked = fmt.stamp(self.engine.local(state.checked_at))
+                seen = f"{icon}{_clip(state.note, MAX_DETAIL)} ({checked})"
+            lines.append(f"• <b>{_title(watch.title)}</b> — {_escape(seen)}")
+        await reply_lines(update.effective_message, lines)
+
     async def status(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not self._allowed(update):
             return
@@ -551,6 +582,7 @@ class BotHandlers:
         lines = [
             "<b>Status</b>",
             f"Erinnerungen konfiguriert: {len(engine.config.reminders)}",
+            f"Beobachtungen konfiguriert: {len(engine.config.watches)}",
             f"Offen: {counts.get(OPEN, 0)} · erledigt: {counts.get(ACKED, 0)}",
             f"Zeitzone: {engine.config.tzinfo.key}",
             "Letzter Durchlauf: "

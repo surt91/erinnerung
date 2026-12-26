@@ -130,6 +130,55 @@ Wochentage gehen deutsch wie englisch (`fr`, `fri`, `freitag`, `friday`). Fehlt 
 wird 09:00 angenommen. Die Kurzform wird intern in Cron übersetzt — `/plan` im Chat
 zeigt dir, wann es das nächste Mal klingelt, falls du dir unsicher bist.
 
+### Beobachtungen
+
+Statt nach Zeitplan kann sich der Bot auch melden, wenn anderswo etwas eintritt. Solche
+Einträge stehen unter `watches`, in einer eigenen Datei oder neben `reminders`:
+
+```yaml
+watches:
+  - id: filament-schwarz         # eindeutig, auch gegenüber den Erinnerungen
+    title: "Filament in Schwarz verfügbar"
+    interval: 3h                 # Default: 3h, mindestens 5m
+    source:
+      type: shopify
+      url: https://shop.example/products/filament-5kg
+      variant: 123456789
+    when: { available: true, max_price: 50 }
+
+  - id: uv-release
+    title: "uv ist bei 1.0 angekommen"
+    interval: 1d
+    source:
+      type: json
+      url: https://api.github.com/repos/astral-sh/uv/releases/latest
+      path: tag_name             # verschachtelt: daten.0.preis
+    when: { equals: "1.0.0" }
+```
+
+`text`, `nag` und `respect_quiet_hours` gibt es wie bei Erinnerungen.
+
+| Quelle | Wofür | Bedingungen |
+|---|---|---|
+| `shopify` | Ein Produkt in einem Shopify-Shop. `variant` ist die Zahl hinter `?variant=` in der Adresszeile und darf auch dort stehen bleiben. Ohne sie zählt jede Variante. | `available`, `max_price` |
+| `json` | Ein einzelner Wert aus einer JSON-Antwort | `equals`, `min`, `max` |
+
+Mehrere Bedingungen müssen zugleich zutreffen, `max_price`, `min` und `max` schließen den
+Grenzwert ein. Der Preis ist der Produktpreis ohne Versand, in der Währung, die der Shop
+von sich aus liefert.
+
+Gemeldet wird der Wechsel von „trifft nicht zu“ auf „trifft zu“, also auch gleich bei der
+ersten Abfrage. Danach hakt der Bot nach wie gewohnt. Hast du bestätigt, ist Ruhe, bis die
+Bedingung einmal nicht mehr und dann wieder zutrifft. Trifft sie nicht mehr zu, bevor du
+reagiert hast, verschwindet die Nachricht.
+
+Klappt eine Abfrage nicht, erfährst du das einmal: sofort, wenn es nach einem Fehler im
+Eintrag aussieht (Produkt oder Pfad gibt es nicht), sonst nach drei Fehlschlägen in Folge.
+Bittet die Gegenseite um Ruhe (HTTP 429), werden die Abstände länger, bis zu einem Tag.
+Der Bot meldet sich überall als `erinnerung/<version>` und gibt sich nicht als Browser
+aus. Manche Seiten lassen das nicht zu oder untersagen automatische Abfragen in ihren
+Nutzungsbedingungen; ein Blick dorthin lohnt sich, bevor du eine Quelle einträgst.
+
 ### Globale Einstellungen
 
 `config/settings.yaml` ist optional; hier stehen die Vorgaben:
@@ -153,6 +202,7 @@ Dauern schreibst du als `45s`, `30m`, `2h`, `1h30m`, `3d`, `1w`.
 | `/erledigt muell-bio` | Bestätigen ohne Knopfdruck (Teileingabe reicht, bei mehreren Treffern fragt der Bot nach) |
 | `/snooze muell-bio 2h` | Später nochmal |
 | `/plan` | Nächste Fälligkeit jeder Erinnerung |
+| `/beobachtet` | Was die Beobachtungen zuletzt gesehen haben |
 | `/status` | Zeitzone, offene Posten, letzter Durchlauf |
 | `/reload` | Konfiguration von Hand neu einlesen |
 
@@ -199,11 +249,16 @@ uv run pytest
 uv run python -m erinnerung     # braucht .env
 ```
 
+Eigene Dateien in `config/` ignoriert Git, eingecheckt sind nur `beispiel.yaml` und
+`settings.yaml`.
+
 Der Aufbau in Kurzform: `config.py` liest und validiert die YAML, `schedule.py`
 rechnet Zeitpläne in Fälligkeiten um, `store.py` hält den Zustand, `engine.py` ist der
 Taktgeber (alle 30 s, idempotent), `bot.py` macht Telegram, `app.py` steckt alles
 zusammen. Die Engine kennt Telegram nicht — deshalb lässt sie sich gegen eine
 gefälschte Uhr testen.
+`watcher.py` fragt neben dem Takt her die Beobachtungen ab, `sources.py` enthält die
+Quellen; eine neue ist dort eine Klasse mit `fetch()`.
 
 Zurückgeschrieben wird die YAML an zwei Stellen: `compose.py` übersetzt die
 `/neu`-Zeile in einen Eintrag, `archive.py` räumt erledigte Einmal-Termine weg. Beide
