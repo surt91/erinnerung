@@ -175,9 +175,9 @@ reagiert hast, verschwindet die Nachricht.
 Klappt eine Abfrage nicht, erfährst du das einmal: sofort, wenn es nach einem Fehler im
 Eintrag aussieht (Produkt oder Pfad gibt es nicht), sonst nach drei Fehlschlägen in Folge.
 Bittet die Gegenseite um Ruhe (HTTP 429), werden die Abstände länger, bis zu einem Tag.
-Der Bot meldet sich überall als `erinnerung/<version>` und gibt sich nicht als Browser
-aus. Manche Seiten lassen das nicht zu oder untersagen automatische Abfragen in ihren
-Nutzungsbedingungen; ein Blick dorthin lohnt sich, bevor du eine Quelle einträgst.
+Die Abfragen senden einen Firefox-`User-Agent`. Manche Seiten lassen automatische Abfragen
+trotzdem nicht zu oder untersagen sie in ihren Nutzungsbedingungen; ein Blick dorthin
+lohnt sich, bevor du eine Quelle einträgst.
 
 ### Globale Einstellungen
 

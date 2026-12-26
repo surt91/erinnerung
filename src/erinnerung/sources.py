@@ -3,9 +3,6 @@
 Eine Quelle liefert Messwerte (:class:`Reading`), die Bedingung (:class:`When`)
 entscheidet, ob sich deswegen jemand melden soll. Wann abgefragt wird und was bei
 Fehlern passiert, steht in :mod:`erinnerung.watcher`.
-
-Der Bot nennt in jeder Anfrage seinen Namen. Lehnt eine Seite das ab, ist das ihre
-Antwort: es gibt bewusst keine Einstellung, um sich als Browser auszugeben.
 """
 
 from __future__ import annotations
@@ -21,9 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from . import __version__
-
-USER_AGENT = f"erinnerung/{__version__}"
+USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:136.0) Gecko/20100101 Firefox/136.0"
 MAX_RETRY_AFTER = timedelta(days=7)
 
 _PRODUCT = re.compile(r"^(?:/[^/]+)*?/products/[^/]+")

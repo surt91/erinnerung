@@ -10,6 +10,7 @@ import httpx
 import pytest
 
 from erinnerung.config import ConfigError, LoadedConfig, Settings, Watch, load_config
+from erinnerung.sources import USER_AGENT
 from erinnerung.store import ACKED, GONE, Store
 from erinnerung.watcher import Watcher
 
@@ -118,7 +119,7 @@ async def test_trifft_schon_bei_der_ersten_abfrage_zu(setup):
     assert len(s.sent) == 1
 
 
-async def test_fragt_nur_im_eingestellten_abstand_und_mit_eigenem_namen(setup):
+async def test_fragt_nur_im_eingestellten_abstand_und_mit_firefox_user_agent(setup):
     s = setup(shop_watch())
     s.server.stock(available=False)
     await s.step()
@@ -129,7 +130,8 @@ async def test_fragt_nur_im_eingestellten_abstand_und_mit_eigenem_namen(setup):
 
     request = s.server.requests[0]
     assert str(request.url) == f"{SHOP}.js"
-    assert request.headers["User-Agent"].startswith("erinnerung/")
+    assert request.headers["User-Agent"] == USER_AGENT
+    assert "Firefox/" in request.headers["User-Agent"]
 
 
 async def test_bestaetigt_bleibt_ruhig_bis_zum_naechsten_wechsel(setup):
