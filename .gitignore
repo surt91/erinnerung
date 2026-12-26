@@ -4,4 +4,8 @@ __pycache__/
 .pytest_cache/
 .env
 data/
+# Eigene Erinnerungen und Beobachtungen gehören nicht ins Repo, nur die Beispiele.
+/config/*
+!/config/beispiel.yaml
+!/config/settings.yaml
 *.db
