@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
+import urllib.error
+import urllib.request
 from datetime import timedelta
 from types import SimpleNamespace
 
-import httpx
 import pytest
 
 from erinnerung.config import ConfigError, LoadedConfig, Settings, Watch, load_config
-from erinnerung.sources import USER_AGENT
+from erinnerung.sources import Response
 from erinnerung.store import ACKED, GONE, Store
 from erinnerung.watcher import Watcher
 
@@ -38,25 +40,27 @@ def product(*variants: tuple[int, str, int, bool]) -> dict:
     return {"title": "Filament", "variants": [dict(zip(keys, v, strict=True)) for v in variants]}
 
 
+def json_response(data: object, status: int = 200, headers: dict[str, str] | None = None) -> Response:
+    return Response(status, json.dumps(data).encode("utf-8"), headers or {})
+
+
 class FakeServer:
     """Antwortet mit dem, was gerade in ``answer`` steht."""
 
     def __init__(self) -> None:
-        self.requests: list[httpx.Request] = []
-        self.answer: httpx.Response | Exception = httpx.Response(200, json={})
+        self.requests: list[urllib.request.Request] = []
+        self.answer: Response | Exception = json_response({})
         self.before_answer = lambda: None
 
     def stock(self, available: bool, cents: int = 4299) -> None:
-        self.answer = httpx.Response(200, json=product((1, "Schwarz", cents, available)))
+        self.answer = json_response(product((1, "Schwarz", cents, available)))
 
-    def __call__(self, request: httpx.Request) -> httpx.Response:
+    async def __call__(self, request: urllib.request.Request) -> Response:
         self.requests.append(request)
         self.before_answer()
         if isinstance(self.answer, Exception):
             raise self.answer
-        return httpx.Response(
-            self.answer.status_code, headers=self.answer.headers, content=self.answer.content
-        )
+        return self.answer
 
 
 @pytest.fixture
@@ -72,7 +76,7 @@ def setup(build_engine, notifier, store):
         async def notify(text: str) -> None:
             notices.append(text)
 
-        watcher = Watcher(engine, notify, transport=httpx.MockTransport(server))
+        watcher = Watcher(engine, notify, fetch=server)
 
         async def step(**elapsed) -> None:
             clock.advance(**elapsed)
@@ -119,7 +123,7 @@ async def test_trifft_schon_bei_der_ersten_abfrage_zu(setup):
     assert len(s.sent) == 1
 
 
-async def test_fragt_nur_im_eingestellten_abstand_und_mit_firefox_user_agent(setup):
+async def test_fragt_nur_im_eingestellten_abstand_und_mit_eigenem_namen(setup):
     s = setup(shop_watch())
     s.server.stock(available=False)
     await s.step()
@@ -129,9 +133,8 @@ async def test_fragt_nur_im_eingestellten_abstand_und_mit_firefox_user_agent(set
     assert len(s.server.requests) == 2
 
     request = s.server.requests[0]
-    assert str(request.url) == f"{SHOP}.js"
-    assert request.headers["User-Agent"] == USER_AGENT
-    assert "Firefox/" in request.headers["User-Agent"]
+    assert request.full_url == f"{SHOP}.js"
+    assert (request.get_header("User-agent") or "").startswith("erinnerung/")
 
 
 async def test_bestaetigt_bleibt_ruhig_bis_zum_naechsten_wechsel(setup):
@@ -248,7 +251,7 @@ async def test_geloescht_und_spaeter_wieder_eingetragen(setup):
 
 async def test_wackler_meldet_sich_einmal_nach_drei_versuchen(setup):
     s = setup(shop_watch(interval="1h"))
-    s.server.answer = httpx.ConnectError("weg")
+    s.server.answer = urllib.error.URLError("weg")
     for _ in range(2):
         await s.step(hours=1)
     assert s.notices == []
@@ -266,7 +269,7 @@ async def test_fehler_zieht_eine_offene_meldung_nicht_zurueck(setup):
     s = setup(shop_watch())
     s.server.stock(available=True)
     await s.step()
-    s.server.answer = httpx.Response(500)
+    s.server.answer = Response(500)
     await s.step(hours=3)
     assert len(s.store.open_occurrences()) == 1
 
@@ -280,11 +283,11 @@ async def test_fehler_zieht_eine_offene_meldung_nicht_zurueck(setup):
 @pytest.mark.parametrize(
     ("answer", "hint"),
     [
-        (httpx.Response(404), "HTTP 404"),
-        (httpx.Response(403), "lässt die Abfrage nicht zu"),
-        (httpx.Response(200, text="<html>"), "kein JSON"),
-        (httpx.Response(200, json=[1]), "nicht nach Shopify"),
-        (httpx.Response(200, json=product((2, "Rot", 100, True))), "Variante 1"),
+        (Response(404), "HTTP 404"),
+        (Response(403), "lässt die Abfrage nicht zu"),
+        (Response(200, b"<html>"), "kein JSON"),
+        (json_response([1]), "nicht nach Shopify"),
+        (json_response(product((2, "Rot", 100, True))), "Variante 1"),
     ],
 )
 async def test_dauerhafte_fehler_melden_sich_sofort(setup, answer, hint):
@@ -299,7 +302,7 @@ async def test_dauerhafte_fehler_melden_sich_sofort(setup, answer, hint):
 
 async def test_fehlermeldung_wartet_die_nacht_ab(setup):
     s = setup(shop_watch(), now=local(2026, 8, 7, 23, 0))
-    s.server.answer = httpx.Response(404)
+    s.server.answer = Response(404)
     await s.step()
     assert s.notices == []
     for _ in range(3):
@@ -309,7 +312,7 @@ async def test_fehlermeldung_wartet_die_nacht_ab(setup):
 
 async def test_429_vergroessert_die_abstaende(setup):
     s = setup(shop_watch(interval="1h"))
-    s.server.answer = httpx.Response(429, headers={"Retry-After": "60"})
+    s.server.answer = Response(429, headers={"Retry-After": "60"})
 
     abstaende = []
     for _ in range(7):
@@ -332,7 +335,7 @@ async def test_429_vergroessert_die_abstaende(setup):
 )
 async def test_retry_after_wird_befolgt(setup, header, wait):
     s = setup(shop_watch())
-    s.server.answer = httpx.Response(429, headers={"Retry-After": header})
+    s.server.answer = Response(429, headers={"Retry-After": header})
     await s.step()
     assert s.store.watch_state("filament").retry_at - s.clock.moment == wait
 
@@ -353,9 +356,8 @@ async def test_preisgrenze_gilt_einschliesslich(setup, cents, available, erwarte
 
 async def test_ohne_variante_zaehlt_die_guenstigste_passende(setup):
     s = setup(shop_watch(source={"type": "shopify", "url": SHOP}))
-    s.server.answer = httpx.Response(
-        200,
-        json=product((1, "Rot", 1000, False), (2, "Blau", 3000, True), (3, "Grau", 2000, True)),
+    s.server.answer = json_response(
+        product((1, "Rot", 1000, False), (2, "Blau", 3000, True), (3, "Grau", 2000, True))
     )
     await s.step()
     assert s.sent[0].detail == "Grau · 20,00 · verfügbar"
@@ -377,7 +379,7 @@ async def test_ohne_variante_zaehlt_die_guenstigste_passende(setup):
 async def test_json_werte(setup, path, when, erwartet):
     s = setup(json_watch(path, **when))
     daten = {"a": [{"b": "x"}], "zahl": 3, "text": "12.5", "an": True, "aus": False}
-    s.server.answer = httpx.Response(200, json=daten)
+    s.server.answer = json_response(daten)
     await s.step()
     assert len(s.sent) == erwartet
     assert s.notices == []
@@ -386,7 +388,7 @@ async def test_json_werte(setup, path, when, erwartet):
 @pytest.mark.parametrize("path", ["fehlt", "a.7", "a.x", "zahl.tiefer", "a"])
 async def test_json_pfad_passt_nicht(setup, path):
     s = setup(json_watch(path, min=1))
-    s.server.answer = httpx.Response(200, json={"a": [1], "zahl": 3})
+    s.server.answer = json_response({"a": [1], "zahl": 3})
     await s.step()
     assert len(s.notices) == 1
 

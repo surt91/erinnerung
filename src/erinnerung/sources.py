@@ -3,22 +3,33 @@
 Eine Quelle liefert Messwerte (:class:`Reading`), die Bedingung (:class:`When`)
 entscheidet, ob sich deswegen jemand melden soll. Wann abgefragt wird und was bei
 Fehlern passiert, steht in :mod:`erinnerung.watcher`.
+
+Der Bot nennt in jeder Anfrage seinen Namen. Lehnt eine Seite das ab, ist das ihre
+Antwort: es gibt bewusst keine Einstellung, um sich als Browser auszugeben.
 """
 
 from __future__ import annotations
 
+import asyncio
+import http.client
+import json
 import re
-from dataclasses import dataclass
+import urllib.error
+import urllib.request
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from email.utils import parsedate_to_datetime
 from typing import Annotated, Any, ClassVar, Literal
 from urllib.parse import parse_qs, urlsplit
 
-import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:136.0) Gecko/20100101 Firefox/136.0"
+from . import __version__
+
+USER_AGENT = f"erinnerung/{__version__}"
+REQUEST_TIMEOUT = 20
 MAX_RETRY_AFTER = timedelta(days=7)
 
 _PRODUCT = re.compile(r"^(?:/[^/]+)*?/products/[^/]+")
@@ -53,18 +64,43 @@ class Reading:
     value: Any = None
 
 
-def client(transport: httpx.AsyncBaseTransport | None = None) -> httpx.AsyncClient:
-    return httpx.AsyncClient(
-        headers={"User-Agent": USER_AGENT},
-        timeout=20,
-        follow_redirects=True,
-        transport=transport,
-    )
+@dataclass(frozen=True)
+class Response:
+    """Eine einfache HTTP-Antwort — für Tests austauschbar ohne echtes Netz."""
+
+    status: int
+    body: bytes = b""
+    headers: Mapping[str, str] = field(default_factory=dict)
+
+    def header(self, name: str) -> str:
+        needle = name.lower()
+        for key, value in self.headers.items():
+            if key.lower() == needle:
+                return value
+        return ""
 
 
-def _retry_after(response: httpx.Response) -> timedelta | None:
+Fetch = Callable[[urllib.request.Request], Awaitable[Response]]
+
+
+def _urlopen(request: urllib.request.Request) -> Response:
+    try:
+        with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT) as resp:
+            return Response(resp.status, resp.read(), dict(resp.headers.items()))
+    except urllib.error.HTTPError as exc:
+        try:
+            return Response(exc.code, exc.read(), dict(exc.headers.items()))
+        finally:
+            exc.close()
+
+
+async def fetch_url(request: urllib.request.Request) -> Response:
+    return await asyncio.to_thread(_urlopen, request)
+
+
+def _retry_after(response: Response) -> timedelta | None:
     """``Retry-After`` gibt es als Sekunden und als Datum."""
-    raw = response.headers.get("Retry-After", "").strip()
+    raw = response.header("Retry-After").strip()
     if raw.isascii() and raw.isdigit():
         # Erst deckeln, dann umrechnen: timedelta verträgt keine beliebig großen Zahlen.
         return timedelta(seconds=min(int(raw[:12]), int(MAX_RETRY_AFTER.total_seconds())))
@@ -77,13 +113,14 @@ def _retry_after(response: httpx.Response) -> timedelta | None:
     return min(max(moment - datetime.now(UTC), timedelta(0)), MAX_RETRY_AFTER)
 
 
-async def _get_json(http: httpx.AsyncClient, url: str) -> Any:
+async def _get_json(fetch: Fetch, url: str) -> Any:
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     try:
-        response = await http.get(url)
-    except httpx.HTTPError as exc:
+        response = await fetch(request)
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
         raise SourceError(f"nicht erreichbar ({type(exc).__name__})") from exc
 
-    status = response.status_code
+    status = response.status
     if status in {429, 503}:
         raise RateLimited(f"möchte seltener gefragt werden (HTTP {status})", _retry_after(response))
     if status >= 500:
@@ -93,8 +130,8 @@ async def _get_json(http: httpx.AsyncClient, url: str) -> Any:
     if status != 200:
         raise SourceError(f"unerwartete Antwort (HTTP {status})", permanent=True)
     try:
-        return response.json()
-    except ValueError as exc:
+        return json.loads(response.body)
+    except (ValueError, UnicodeDecodeError) as exc:
         raise SourceError("die Antwort ist kein JSON", permanent=True) from exc
 
 
@@ -133,7 +170,7 @@ class _Source(BaseModel):
         """Wohin man in der Nachricht klicken kann."""
         return None
 
-    async def fetch(self, http: httpx.AsyncClient) -> list[Reading]:
+    async def fetch(self, fetch: Fetch) -> list[Reading]:
         raise NotImplementedError
 
 
@@ -168,8 +205,8 @@ class ShopifySource(_Source):
     def link(self) -> str:
         return self._product + (f"?variant={self.variant}" if self.variant else "")
 
-    async def fetch(self, http: httpx.AsyncClient) -> list[Reading]:
-        data = await _get_json(http, f"{self._product}.js")
+    async def fetch(self, fetch: Fetch) -> list[Reading]:
+        data = await _get_json(fetch, f"{self._product}.js")
         try:
             readings = [
                 self._reading(variant)
@@ -208,8 +245,8 @@ class JsonSource(_Source):
             raise ValueError("path braucht Schlüssel, durch einzelne Punkte getrennt")
         return value
 
-    async def fetch(self, http: httpx.AsyncClient) -> list[Reading]:
-        value = await _get_json(http, self.url)
+    async def fetch(self, fetch: Fetch) -> list[Reading]:
+        value = await _get_json(fetch, self.url)
         for key in self.path.split("."):
             try:
                 value = value[int(key)] if isinstance(value, list) else value[key]

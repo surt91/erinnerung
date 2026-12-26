@@ -14,8 +14,6 @@ import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 
-import httpx
-
 from . import sources
 from .config import Watch
 from .engine import MISSING_GRACE, Engine
@@ -35,11 +33,11 @@ class Watcher:
         engine: Engine,
         notify: Callable[[str], Awaitable[None]],
         *,
-        transport: httpx.AsyncBaseTransport | None = None,
+        fetch: sources.Fetch = sources.fetch_url,
     ) -> None:
         self.engine = engine
         self._notify = notify
-        self._transport = transport
+        self._fetch = fetch
         # Wie Engine._missing_since, nur für den gemerkten Stand der Beobachtungen.
         self._missing_since: dict[str, datetime] = {}
 
@@ -84,8 +82,8 @@ class Watcher:
         error: SourceError | None = None
         met, detail = False, ""
         try:
-            async with asyncio.timeout(CHECK_TIMEOUT), sources.client(self._transport) as http:
-                readings = await watch.source.fetch(http)
+            async with asyncio.timeout(CHECK_TIMEOUT):
+                readings = await watch.source.fetch(self._fetch)
             met, reading = sources.evaluate(watch.when, readings)
             detail = reading.detail
         except SourceError as exc:
